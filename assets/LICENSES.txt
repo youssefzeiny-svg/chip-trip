@@ -1,0 +1,7 @@
+Third-party assets in this folder (all CC0 1.0, public domain):
+
+characters/   Quaternius - Universal Base Characters (Standard)   https://quaternius.com
+animations/   Quaternius - Universal Animation Library (Standard) https://quaternius.com
+textures/     Poly Haven - 1K PBR textures                         https://polyhaven.com
+hdri/         Poly Haven - 2K HDR skies                            https://polyhaven.com
+              rooftop_night, shanghai_bund, small_harbour_sunset, warm_restaurant_night

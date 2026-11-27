@@ -1,0 +1,599 @@
+extends CanvasLayer
+## Every screen before you sit down, in order:
+##   connecting -> log in / create account -> welcome back -> lobby
+##   -> table size (6-max / 9-max) -> map -> stakes and buy-in -> finding a table
+##
+## Like the table HUD it decides nothing about the game. It shows what the
+## driver tells it and emits signals when the player has chosen something.
+## Drawn over the dimmed 3D table.
+
+signal login_submitted(player_name: String, password: String, remember: bool)
+signal register_submitted(player_name: String, password: String, remember: bool)
+signal find_game_requested(seats: int, venue: int, stakes: int, buy_in: int)
+signal look_chosen(look: Dictionary)
+signal buy_requested(id: String, color: int)
+signal equip_requested(slot: String, id: String, color: int)
+signal daily_pressed
+signal logout_pressed
+signal retry_pressed
+
+const GameOptions = preload("res://scripts/shared/game_options.gd")
+const Venues = preload("res://scripts/client3d/venues.gd")
+const WardrobePanel = preload("res://scripts/client3d/wardrobe_panel.gd")
+
+const GOLD := Color(1.0, 0.84, 0.35)
+const SOFT := Color(0.75, 0.8, 0.9)
+const RED := Color(1.0, 0.45, 0.4)
+const GREEN := Color(0.5, 0.95, 0.6)
+
+var _pages: Dictionary = {}      # page name -> Control
+var _page := ""
+var _profile: Dictionary = {}
+var _wardrobe
+var _creating := false           # first login: choosing a character before anything else
+var _welcome_is_new := false
+
+# status
+var _status_label: Label
+var _retry: Button
+# login
+var _name_edit: LineEdit
+var _pass_edit: LineEdit
+var _remember: CheckBox
+var _login_msg: Label
+var _login_btn: Button
+var _register_btn: Button
+# welcome
+var _hello: Label
+var _welcome_chips: Label
+# lobby
+var _lobby_name: Label
+var _lobby_chips: Label
+var _level: Label
+var _xp_bar: ProgressBar
+var _xp_text: Label
+var _stats: Label
+var _online: Label
+var _play: Button
+# shared between welcome and lobby
+var _daily_buttons: Array = []
+var _daily_notes: Array = []
+var _messages: Array = []
+# game choice
+var _choice_seats := 6
+var _choice_venue := GameOptions.ANY_VENUE
+var _choice_stakes := 1
+var _stake_buttons: Array = []
+var _buyin_slider: HSlider
+var _buyin_label: Label
+var _buyin_range: Label
+var _buyin_summary: Label
+var _buyin_msg: Label
+var _find_btn: Button
+
+
+func _ready() -> void:
+	layer = 20
+	var root := Control.new()
+	add_child(root)
+	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var dim := ColorRect.new()
+	dim.color = Color(0.02, 0.02, 0.04, 0.80)
+	dim.mouse_filter = Control.MOUSE_FILTER_STOP   # nothing behind is clickable
+	root.add_child(dim)
+	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var center := CenterContainer.new()
+	root.add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+	var panel := PanelContainer.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.06, 0.07, 0.10, 0.96)
+	sb.set_corner_radius_all(16)
+	sb.set_content_margin_all(28)
+	sb.border_color = Color(1, 1, 1, 0.10)
+	sb.set_border_width_all(1)
+	panel.add_theme_stylebox_override("panel", sb)
+	panel.custom_minimum_size = Vector2(480, 0)
+	center.add_child(panel)
+
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 14)
+	panel.add_child(col)
+
+	var title := _label("CHIP TRIP", 40, GOLD)
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	col.add_child(title)
+
+	_build_status(_new_page(col, "status"))
+	_build_login(_new_page(col, "login"))
+	_build_welcome(_new_page(col, "welcome"))
+	_build_lobby(_new_page(col, "lobby"))
+	_build_size(_new_page(col, "size"))
+	_build_map(_new_page(col, "map"))
+	_build_buyin(_new_page(col, "buyin"))
+	_build_wardrobe(_new_page(col, "wardrobe"))
+	show_status("")
+
+
+# ====================================================================== small builders
+
+func _new_page(col: VBoxContainer, page_name: String) -> VBoxContainer:
+	var page := VBoxContainer.new()
+	page.add_theme_constant_override("separation", 12)
+	col.add_child(page)
+	_pages[page_name] = page
+	return page
+
+
+func _label(text: String, size_px: int, color: Color = Color(1, 1, 1), centered: bool = false) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", size_px)
+	l.add_theme_color_override("font_color", color)
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	if centered:
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	return l
+
+
+func _button(text: String, height: int = 46) -> Button:
+	var b := Button.new()
+	b.text = text
+	b.custom_minimum_size = Vector2(0, height)
+	b.add_theme_font_size_override("font_size", 18)
+	return b
+
+
+## The one button on each page you are most likely to want.
+func _primary(b: Button) -> void:
+	for state in ["normal", "hover", "pressed"]:
+		var sb := StyleBoxFlat.new()
+		sb.bg_color = GOLD if state == "normal" else (GOLD.lightened(0.15) if state == "hover" else GOLD.darkened(0.15))
+		sb.set_corner_radius_all(8)
+		b.add_theme_stylebox_override(state, sb)
+	for c in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
+		b.add_theme_color_override(c, Color(0.08, 0.07, 0.03))
+
+
+func _back(page: VBoxContainer, target: String) -> void:
+	var b := _button("Back", 38)
+	b.add_theme_font_size_override("font_size", 15)
+	b.pressed.connect(func(): _show(target))
+	page.add_child(b)
+
+
+func _edit(placeholder: String) -> LineEdit:
+	var e := LineEdit.new()
+	e.placeholder_text = placeholder
+	e.custom_minimum_size = Vector2(0, 44)
+	e.add_theme_font_size_override("font_size", 18)
+	return e
+
+
+## Daily reward button + "already claimed" note + a message line. The welcome
+## page and the lobby both have a set; they are always updated together.
+func _add_daily(page: VBoxContainer) -> void:
+	var b := _button("")
+	b.pressed.connect(func(): daily_pressed.emit())
+	page.add_child(b)
+	_daily_buttons.append(b)
+	var note := _label("", 15, SOFT, true)
+	page.add_child(note)
+	_daily_notes.append(note)
+	var msg := _label("", 16, GREEN, true)
+	msg.visible = false
+	page.add_child(msg)
+	_messages.append(msg)
+
+
+# ====================================================================== pages
+
+func _build_status(page: VBoxContainer) -> void:
+	_status_label = _label("", 18, SOFT, true)
+	page.add_child(_status_label)
+	_retry = _button("Try again")
+	_retry.pressed.connect(func(): retry_pressed.emit())
+	page.add_child(_retry)
+
+
+func _build_login(page: VBoxContainer) -> void:
+	page.add_child(_label("Log in, or create an account to start with free chips.", 16, SOFT, true))
+
+	_name_edit = _edit("Name")
+	_name_edit.max_length = 16
+	_name_edit.text_submitted.connect(func(_t: String): _pass_edit.grab_focus())
+	page.add_child(_name_edit)
+
+	_pass_edit = _edit("Password")
+	_pass_edit.secret = true
+	_pass_edit.max_length = 64
+	_pass_edit.text_submitted.connect(func(_t: String): _submit(false))
+	page.add_child(_pass_edit)
+
+	_remember = CheckBox.new()
+	_remember.text = "Remember me on this computer"
+	_remember.button_pressed = true
+	_remember.add_theme_font_size_override("font_size", 16)
+	page.add_child(_remember)
+
+	_login_msg = _label("", 16, RED, true)
+	page.add_child(_login_msg)
+
+	_login_btn = _button("Log in", 50)
+	_primary(_login_btn)
+	_login_btn.pressed.connect(func(): _submit(false))
+	page.add_child(_login_btn)
+
+	_register_btn = _button("Create account")
+	_register_btn.pressed.connect(func(): _submit(true))
+	page.add_child(_register_btn)
+
+
+func _build_welcome(page: VBoxContainer) -> void:
+	_hello = _label("", 26, Color(1, 1, 1), true)
+	page.add_child(_hello)
+	_welcome_chips = _label("", 30, GOLD, true)
+	page.add_child(_welcome_chips)
+	_add_daily(page)
+	var go := _button("Continue", 54)
+	go.add_theme_font_size_override("font_size", 22)
+	_primary(go)
+	go.pressed.connect(func(): _show("lobby"))
+	page.add_child(go)
+
+
+func _build_lobby(page: VBoxContainer) -> void:
+	var head := HBoxContainer.new()
+	page.add_child(head)
+	_lobby_name = _label("", 22)
+	_lobby_name.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_lobby_name.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(_lobby_name)
+	_lobby_chips = _label("", 22, GOLD)
+	_lobby_chips.autowrap_mode = TextServer.AUTOWRAP_OFF
+	head.add_child(_lobby_chips)
+
+	var level_row := HBoxContainer.new()
+	level_row.add_theme_constant_override("separation", 10)
+	page.add_child(level_row)
+	_level = _label("", 17)
+	_level.autowrap_mode = TextServer.AUTOWRAP_OFF
+	level_row.add_child(_level)
+	_xp_bar = ProgressBar.new()
+	_xp_bar.show_percentage = false
+	_xp_bar.custom_minimum_size = Vector2(0, 14)
+	_xp_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_xp_bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var fill := StyleBoxFlat.new()
+	fill.bg_color = GOLD
+	fill.set_corner_radius_all(7)
+	_xp_bar.add_theme_stylebox_override("fill", fill)
+	var back := StyleBoxFlat.new()
+	back.bg_color = Color(1, 1, 1, 0.10)
+	back.set_corner_radius_all(7)
+	_xp_bar.add_theme_stylebox_override("background", back)
+	level_row.add_child(_xp_bar)
+	_xp_text = _label("", 14, SOFT)
+	_xp_text.autowrap_mode = TextServer.AUTOWRAP_OFF
+	level_row.add_child(_xp_text)
+
+	_stats = _label("", 15, SOFT, true)
+	page.add_child(_stats)
+
+	_play = _button("Play", 58)
+	_play.add_theme_font_size_override("font_size", 24)
+	_primary(_play)
+	_play.pressed.connect(func(): _show("size"))
+	page.add_child(_play)
+
+	var wardrobe := _button("Wardrobe")
+	wardrobe.pressed.connect(func():
+		_creating = false
+		_wardrobe.open("wardrobe", _profile)
+		_show("wardrobe"))
+	page.add_child(wardrobe)
+
+	_add_daily(page)
+
+	_online = _label("", 14, SOFT, true)
+	page.add_child(_online)
+
+	var logout := _button("Log out", 38)
+	logout.add_theme_font_size_override("font_size", 15)
+	logout.pressed.connect(func(): logout_pressed.emit())
+	page.add_child(logout)
+
+
+func _build_wardrobe(page: VBoxContainer) -> void:
+	_wardrobe = WardrobePanel.new()
+	page.add_child(_wardrobe)
+	_wardrobe.look_chosen.connect(func(look: Dictionary): look_chosen.emit(look))
+	_wardrobe.buy_requested.connect(func(id: String, color: int): buy_requested.emit(id, color))
+	_wardrobe.equip_requested.connect(func(slot: String, id: String, color: int): equip_requested.emit(slot, id, color))
+	_wardrobe.closed.connect(func(): show_lobby())
+
+
+func _build_size(page: VBoxContainer) -> void:
+	page.add_child(_label("Choose your table", 22, Color(1, 1, 1), true))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 12)
+	page.add_child(row)
+	var blurbs := {6: "Up to 6 players.\nFaster, more hands,\nmore action.", 9: "Up to 9 players.\nA full ring: slower,\nmore patient poker."}
+	for seats in GameOptions.SIZES:
+		var n: int = seats
+		var b := _button("%d-max\n\n%s" % [n, str(blurbs.get(n, ""))], 150)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.pressed.connect(func():
+			_choice_seats = n
+			_show("map"))
+		row.add_child(b)
+	_back(page, "lobby")
+
+
+func _build_map(page: VBoxContainer) -> void:
+	page.add_child(_label("Choose a map", 22, Color(1, 1, 1), true))
+	var any := _button("Any map\nQuickest way into a game", 60)
+	_primary(any)
+	any.pressed.connect(func(): _pick_map(GameOptions.ANY_VENUE))
+	page.add_child(any)
+	for i in range(Venues.VENUES.size()):
+		var v: Dictionary = Venues.VENUES[i]
+		var idx: int = i
+		var b := _button("%s\n%s" % [v["name"], v["subtitle"]], 60)
+		b.pressed.connect(func(): _pick_map(idx))
+		page.add_child(b)
+	_back(page, "size")
+
+
+func _build_buyin(page: VBoxContainer) -> void:
+	_buyin_summary = _label("", 16, SOFT, true)
+	page.add_child(_buyin_summary)
+
+	page.add_child(_label("Stakes (blinds)", 18))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	page.add_child(row)
+	for i in range(GameOptions.STAKES.size()):
+		var s: Dictionary = GameOptions.STAKES[i]
+		var idx: int = i
+		var b := _button("%s\n%d/%d" % [s["name"], int(s["sb"]), int(s["bb"])], 64)
+		b.toggle_mode = true
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.pressed.connect(func(): _pick_stakes(idx))
+		row.add_child(b)
+		_stake_buttons.append(b)
+
+	_buyin_label = _label("", 22, GOLD, true)
+	page.add_child(_buyin_label)
+	_buyin_slider = HSlider.new()
+	_buyin_slider.custom_minimum_size = Vector2(0, 28)
+	_buyin_slider.value_changed.connect(func(_v: float): _refresh_buyin_text())
+	page.add_child(_buyin_slider)
+	_buyin_range = _label("", 14, SOFT, true)
+	page.add_child(_buyin_range)
+
+	_buyin_msg = _label("", 16, RED, true)
+	page.add_child(_buyin_msg)
+
+	_find_btn = _button("Find a game", 54)
+	_find_btn.add_theme_font_size_override("font_size", 22)
+	_primary(_find_btn)
+	_find_btn.pressed.connect(_on_find)
+	page.add_child(_find_btn)
+	_back(page, "map")
+
+
+# ====================================================================== API used by the driver
+
+func _show(page_name: String) -> void:
+	visible = true
+	_page = page_name
+	for key in _pages.keys():
+		(_pages[key] as Control).visible = key == page_name
+	if page_name == "buyin":
+		_enter_buyin()
+
+
+## A plain message ("Connecting ..."), optionally with a "Try again" button.
+func show_status(text: String, can_retry: bool = false) -> void:
+	_show("status")
+	_status_label.text = text
+	_retry.visible = can_retry
+
+
+func show_login(player_name: String = "", message: String = "") -> void:
+	_show("login")
+	_set_busy(false)
+	if player_name != "":
+		_name_edit.text = player_name
+	_pass_edit.text = ""
+	_login_msg.text = message
+	if _name_edit.text == "":
+		_name_edit.grab_focus()
+	else:
+		_pass_edit.grab_focus()
+
+
+## The server said no: show why and let the player try again.
+func show_login_error(message: String) -> void:
+	_set_busy(false)
+	_login_msg.text = message
+
+
+## Right after logging in.
+func show_welcome(profile: Dictionary, is_new: bool) -> void:
+	_pass_edit.text = ""   # do not keep the password in the box
+	var who: String = str(profile.get("name", ""))
+	_hello.text = ("Welcome, %s!" % who) if is_new else ("Welcome back, %s" % who)
+	set_message("")
+	_welcome_is_new = is_new
+	update_profile(profile)
+	# A player with no character yet picks one before anything else.
+	if str(profile.get("look", {}).get("body", "")) == "":
+		_creating = true
+		_wardrobe.open("create", profile)
+		_show("wardrobe")
+	else:
+		_show("welcome")
+
+
+## Back from a table (or anywhere): the hub.
+func show_lobby() -> void:
+	set_message("")
+	_show("lobby")
+
+
+func update_profile(profile: Dictionary) -> void:
+	_profile = profile
+	_wardrobe.set_profile(profile)
+	if _creating and str(profile.get("look", {}).get("body", "")) != "":
+		_creating = false          # character saved: carry on to the welcome page
+		_show("welcome")
+	elif _page == "wardrobe" and not _creating:
+		pass
+	var chips_text: String = "%s chips" % commas(int(profile.get("chips", 0)))
+	_welcome_chips.text = chips_text
+	_lobby_chips.text = chips_text
+	_lobby_name.text = str(profile.get("name", ""))
+	_level.text = "Level %d" % int(profile.get("level", 1))
+	var needed: int = maxi(1, int(profile.get("xp_needed", 1)))
+	var into: int = int(profile.get("xp_into", 0))
+	_xp_bar.max_value = needed
+	_xp_bar.value = into
+	_xp_text.text = "%d / %d XP" % [into, needed]
+	_stats.text = "Hands played %s   ·   won %s" % [
+		commas(int(profile.get("hands_played", 0))), commas(int(profile.get("hands_won", 0)))]
+	var available: bool = bool(profile.get("daily_available", false))
+	for b in _daily_buttons:
+		(b as Button).visible = available
+		(b as Button).text = "Claim daily reward  +%s" % commas(int(profile.get("daily_amount", 0)))
+	for n in _daily_notes:
+		(n as Label).visible = not available
+		(n as Label).text = "Daily reward claimed (day %d in a row). Come back tomorrow." % int(profile.get("streak", 0))
+	if _page == "buyin":
+		_enter_buyin()
+
+
+## {"online": int, "playing": int, "tables": int} from the server.
+func set_lobby_info(info: Dictionary) -> void:
+	var online: int = int(info.get("online", 0))
+	_online.text = "%d player%s online   ·   %d at tables" % [
+		online, "" if online == 1 else "s", int(info.get("playing", 0))]
+
+
+## A line of feedback. Good news goes green on the welcome/lobby pages; bad
+## news goes red on whichever page the player is looking at.
+func set_message(text: String, good: bool = true) -> void:
+	for m in _messages:
+		(m as Label).text = text
+		(m as Label).visible = text != ""
+		(m as Label).add_theme_color_override("font_color", GREEN if good else RED)
+	if not good and _page == "wardrobe":
+		_wardrobe.show_error(text)
+	if not good and _page == "status":
+		_show("buyin")   # a refused "find a game": back to the choices
+	_buyin_msg.text = "" if good else text
+
+
+func close() -> void:
+	visible = false
+
+
+# ====================================================================== game choice
+
+func _pick_map(venue: int) -> void:
+	_choice_venue = venue
+	_show("buyin")
+
+
+func _chips() -> int:
+	return int(_profile.get("chips", 0))
+
+
+func _enter_buyin() -> void:
+	var map_name: String = "Any map"
+	if _choice_venue >= 0:
+		map_name = str(Venues.VENUES[_choice_venue]["name"])
+	_buyin_summary.text = "%d-max   ·   %s   ·   wallet %s" % [_choice_seats, map_name, commas(_chips())]
+	_buyin_msg.text = ""
+	# Stakes you cannot afford are greyed out; fall back to the best one you can.
+	var affordable := -1
+	for i in range(GameOptions.STAKES.size()):
+		var can: bool = _chips() >= int(GameOptions.STAKES[i]["min_buy"])
+		(_stake_buttons[i] as Button).disabled = not can
+		if can and (affordable == -1 or i <= _choice_stakes):
+			affordable = i
+	if affordable == -1:
+		for b in _stake_buttons:
+			(b as Button).button_pressed = false
+		_buyin_label.text = "Not enough chips"
+		_buyin_range.text = "The smallest table needs %s chips. Claim your daily reward in the lobby." % commas(
+				int(GameOptions.STAKES[0]["min_buy"]))
+		_buyin_slider.editable = false
+		_find_btn.disabled = true
+		return
+	_find_btn.disabled = false
+	_buyin_slider.editable = true
+	_pick_stakes(affordable)
+
+
+func _pick_stakes(index: int) -> void:
+	_choice_stakes = index
+	for i in range(_stake_buttons.size()):
+		(_stake_buttons[i] as Button).button_pressed = (i == index)
+	var s: Dictionary = GameOptions.STAKES[index]
+	var lo: int = int(s["min_buy"])
+	var hi: int = maxi(lo, mini(int(s["max_buy"]), _chips()))
+	_buyin_slider.min_value = lo
+	_buyin_slider.max_value = hi
+	_buyin_slider.step = maxi(1, int(s["bb"]))
+	_buyin_slider.value = clampi(int(int(s["max_buy"]) / 2.0), lo, hi)
+	_buyin_range.text = "Buy-in for this table: %s to %s" % [commas(lo), commas(int(s["max_buy"]))]
+	_refresh_buyin_text()
+
+
+func _refresh_buyin_text() -> void:
+	_buyin_label.text = "Bring %s chips" % commas(int(_buyin_slider.value))
+
+
+func _on_find() -> void:
+	var amount: int = int(_buyin_slider.value)
+	show_status("Finding a table ...")
+	find_game_requested.emit(_choice_seats, _choice_venue, _choice_stakes, amount)
+
+
+# ====================================================================== helpers
+
+func _submit(register: bool) -> void:
+	if _page != "login" or _login_btn.disabled:
+		return
+	var player_name: String = _name_edit.text.strip_edges()
+	var password: String = _pass_edit.text
+	if player_name == "" or password == "":
+		_login_msg.text = "Type a name and a password"
+		return
+	_login_msg.text = ""
+	_set_busy(true)
+	if register:
+		register_submitted.emit(player_name, password, _remember.button_pressed)
+	else:
+		login_submitted.emit(player_name, password, _remember.button_pressed)
+
+
+func _set_busy(busy: bool) -> void:
+	_login_btn.disabled = busy
+	_register_btn.disabled = busy
+
+
+## 12345 -> "12,345"
+static func commas(n: int) -> String:
+	var digits: String = str(absi(n))
+	var out := ""
+	while digits.length() > 3:
+		out = "," + digits.right(3) + out
+		digits = digits.left(digits.length() - 3)
+	out = digits + out
+	return ("-" + out) if n < 0 else out

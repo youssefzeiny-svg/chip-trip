@@ -1,0 +1,556 @@
+extends Node3D
+## One player's body: guy or girl, skin tone, hair, and whatever they are
+## wearing. Used at the table (seated) and in the wardrobe preview (standing).
+##
+##   var a = Avatar.new()
+##   add_child(a)
+##   a.set_look(look, equipped)      # dictionaries as described in shared/wardrobe.gd
+##   a.set_pose("sit")               # or "stand"
+##
+## The body models are Quaternius "Universal Base Characters" (CC0); they move
+## with Quaternius "Universal Animation Library" animations (same skeleton).
+## pose_layer.gd adds hand-made arm poses on top (tray, cigarette, dealing).
+## Clothes are a copy of the body mesh drawn slightly bigger with cloth.gdshader;
+## hats, glasses and rings are small shapes attached to bones.
+##
+## The model faces +Z and stands on y = 0. Feet-on-the-floor when standing.
+
+const Wardrobe = preload("res://scripts/shared/wardrobe.gd")
+const BodyShader = preload("res://scripts/client3d/body.gdshader")
+const PoseLayer = preload("res://scripts/client3d/pose_layer.gd")
+const ANIM_FILE := "res://assets/animations/UAL1_Standard.glb"
+
+## pose name -> [animation, arm layer]. Animations loop.
+const POSES := {
+	"stand": ["Idle", "none"],
+	"talk": ["Idle_Talking", "none"],
+	"walk": ["Walk", "none"],
+	"walk_formal": ["Walk_Formal", "none"],
+	"sit": ["Sitting_Idle", "table"],          # at the poker table: forearms on the felt
+	"sit_relaxed": ["Sitting_Idle", "none"],
+	"sit_talk": ["Sitting_Talking", "none"],
+	"work": ["Idle", "work"],                  # dealer, bartender, cook
+	"reach": ["Interact", "none"],             # handing something over, picking up
+	"tray": ["Idle", "tray"],                  # waiter standing with a tray
+	"tray_walk": ["Walk_Formal", "tray"],      # waiter carrying a tray
+	"smoke": ["Idle", "smoke"],
+	"piano": ["Sitting_Idle", "piano"],
+	"dance": ["Dance", "none"],
+}
+## Walk animations cover about this many metres per second at normal speed.
+const WALK_SPEED := 1.05
+## When sitting, the hips are this far behind the character's origin, and the
+## seat surface this high above it.
+const SIT_BACK := 0.31
+const SIT_SEAT := 0.46
+
+static var _anim_lib: AnimationLibrary = null
+
+const BASE := "res://assets/characters/base/"
+const HAIR_DIR := "res://assets/characters/hair/"
+const BODY_FILE := {"m": "Superhero_Male_FullBody.gltf", "f": "Superhero_Female_FullBody.gltf"}
+const SKIN_FILE := {
+	"m": ["T_Superhero_Male_Dark.png", "T_Superhero_Male_Ligh.png"],
+	"f": ["T_Superhero_Female_Dark_BaseColor.png", "T_Superhero_Female_Light_BaseColor.png"],
+}
+## Each hair file was modelled on one body's head; on the other body it is
+## moved by the difference between the two head positions.
+const HAIR_MADE_FOR := {
+	"Hair_Buzzed": "m", "Hair_SimpleParted": "m", "Hair_Beard": "m",
+	"Hair_Long": "f", "Hair_Buns": "f", "Hair_BuzzedFemale": "f",
+}
+
+static var _scenes: Dictionary = {}        # path -> PackedScene
+static var _body_meshes: Dictionary = {}   # body -> ArrayMesh with rest positions baked in (CUSTOM0)
+static var _head_rest: Dictionary = {}     # body -> Transform3D of the head bone at rest
+
+var pose := "stand"
+var _player: AnimationPlayer
+var _layer
+var _playing := ""
+
+var _body := ""
+var _model: Node3D
+var _skel: Skeleton3D
+var _body_mi: MeshInstance3D
+var _skin_mat: ShaderMaterial    # skin + painted-on clothes (body.gdshader)
+var _cloth_mat: ShaderMaterial   # the same material; the name is kept for the clothes code
+## Background people do not cast shadows (they are many and far away);
+## players at the table do. Set before set_look().
+var casts_shadows := true
+var _head_anchor: Node3D        # child of the head bone; place things in rest-pose model coordinates
+var _hand_anchor: Node3D        # child of the right ring finger's first segment
+var _hair: Node3D
+var _beard: Node3D
+var _extras: Array = []         # hat / glasses / ring nodes
+var _eye := Vector3(0.0, 1.70, 0.07)   # between the eyes, rest pose
+var _dim := 0.0
+
+
+func _ready() -> void:
+	set_pose(pose)
+
+
+## The shared animation library, loaded once for every character.
+static func _animations() -> AnimationLibrary:
+	if _anim_lib == null and ResourceLoader.exists(ANIM_FILE):
+		var src: Node = (load(ANIM_FILE) as PackedScene).instantiate()
+		var ap: AnimationPlayer = src.find_children("*", "AnimationPlayer", true, false)[0]
+		_anim_lib = ap.get_animation_library("").duplicate(true)
+		for n in _anim_lib.get_animation_list():
+			var a: Animation = _anim_lib.get_animation(n)
+			a.loop_mode = Animation.LOOP_LINEAR
+		src.free()
+	return _anim_lib
+
+
+static func _scene(path: String) -> PackedScene:
+	if not _scenes.has(path):
+		_scenes[path] = load(path) if ResourceLoader.exists(path) else null
+	return _scenes[path]
+
+
+## True if the look has a body chosen and the model files are present.
+static func can_show(look: Dictionary) -> bool:
+	var body: String = str(look.get("body", ""))
+	return BODY_FILE.has(body) and _scene(BASE + str(BODY_FILE[body])) != null
+
+
+func set_look(look: Dictionary, equipped: Dictionary) -> void:
+	var clean: Dictionary = Wardrobe.clean_look(look)
+	var body: String = clean["body"]
+	if body == "":
+		body = "m"
+	if body != _body:
+		_build_body(body)
+	if _model == null:
+		return
+	_apply_skin(int(clean["skin"]))
+	_apply_hair(body, int(clean["hair"]), int(clean["beard"]) == 1, equipped.has("hat"),
+			Wardrobe.HAIR_COLORS[int(clean["hair_color"])])
+	_apply_clothes(Wardrobe.clean_equipped(equipped))
+	set_pose(pose)
+
+
+## 0 = normal, up to 1 = darkened (a folded player).
+func set_dim(amount: float) -> void:
+	if is_equal_approx(amount, _dim) or _skin_mat == null:
+		return
+	_dim = amount
+	var k: float = 1.0 - 0.6 * amount
+	_skin_mat.set_shader_parameter("skin_tint", Color(k, k, k))
+
+
+# ====================================================================== body
+
+func _build_body(body: String) -> void:
+	if _model != null:
+		_model.queue_free()
+		_model = null
+	_extras.clear()
+	_hair = null
+	_beard = null
+	_body = body
+	var scene: PackedScene = _scene(BASE + str(BODY_FILE[body]))
+	if scene == null:
+		push_warning("character model missing: " + str(BODY_FILE[body]))
+		return
+	_model = scene.instantiate()
+	add_child(_model)
+	var skels: Array = _model.find_children("*", "Skeleton3D", true, false)
+	if skels.is_empty():
+		return
+	_skel = skels[0]
+
+	# The body is the biggest mesh; the others are eyes and eyebrows.
+	_body_mi = null
+	var eyes_mi: MeshInstance3D = null
+	for n in _model.find_children("*", "MeshInstance3D", true, false):
+		var mi: MeshInstance3D = n
+		if _body_mi == null or mi.mesh.surface_get_array_len(0) > _body_mi.mesh.surface_get_array_len(0):
+			_body_mi = mi
+		if String(mi.name).to_lower().contains("eyes") or String(mi.name) == "Face_001":
+			eyes_mi = mi
+	if eyes_mi != null:
+		var box: AABB = eyes_mi.mesh.get_aabb()
+		_eye = box.get_center()
+
+	_build_body_material(body)
+	_dim = 0.0
+	var shadow_mode: int = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if casts_shadows else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for n in _model.find_children("*", "MeshInstance3D", true, false):
+		var mi: MeshInstance3D = n
+		mi.cast_shadow = shadow_mode
+		if mi != _body_mi:
+			mi.visibility_range_end = 9.0      # eyes and eyebrows: nobody sees them from further away
+
+	var lib: AnimationLibrary = _animations()
+	if lib != null:
+		_player = AnimationPlayer.new()
+		_model.add_child(_player)
+		_player.add_animation_library("", lib)
+		_layer = PoseLayer.new()
+		_skel.add_child(_layer)
+		_playing = ""
+
+	var head: int = _skel.find_bone("Head")
+	if not _head_rest.has(body):
+		_head_rest[body] = _skel.get_bone_global_rest(head)
+	_head_anchor = _bone_anchor("Head")
+	_hand_anchor = _bone_anchor("ring_02_r")   # ring_01 is the bone inside the palm
+
+
+## A node that follows a bone but whose children are placed in the model's
+## rest-pose coordinates (so "5 cm above the eyes" is easy to say).
+func _bone_anchor(bone: String) -> Node3D:
+	var att := BoneAttachment3D.new()
+	att.bone_name = bone
+	_skel.add_child(att)
+	var anchor := Node3D.new()
+	anchor.transform = _skel.get_bone_global_rest(_skel.find_bone(bone)).affine_inverse()
+	att.add_child(anchor)
+	return anchor
+
+
+func _apply_skin(skin: int) -> void:
+	var files: Array = SKIN_FILE[_body]
+	var path: String = BASE + str(files[clampi(skin, 0, files.size() - 1)])
+	if ResourceLoader.exists(path):
+		_skin_mat.set_shader_parameter("skin_tex", load(path))
+
+
+func _apply_hair(body: String, hair: int, beard: bool, has_hat: bool, color: Color) -> void:
+	if _hair != null:
+		_hair.queue_free()
+		_hair = null
+	if _beard != null:
+		_beard.queue_free()
+		_beard = null
+	var styles: Array = Wardrobe.HAIR[body]
+	var file: String = str(styles[clampi(hair, 0, styles.size() - 1)]["file"])
+	# Hair on top of the head pokes through hats; only long hair is kept under one.
+	if file != "" and (not has_hat or file == "Hair_Long"):
+		_hair = _attach_hair(file, color)
+	if beard:
+		_beard = _attach_hair("Hair_Beard", color)
+	# eyebrows are part of the body model: give them the same colour
+	for n in _model.find_children("*", "MeshInstance3D", true, false):
+		if String(n.name).to_lower().contains("eyebrow"):
+			_tint(n, color)
+
+
+## The hair textures are grey on purpose: the colour is multiplied in.
+func _tint(mi: MeshInstance3D, color: Color) -> void:
+	var base: Material = mi.mesh.surface_get_material(0)
+	if base is StandardMaterial3D:
+		var m: StandardMaterial3D = base.duplicate()
+		m.albedo_color = color
+		m.cull_mode = BaseMaterial3D.CULL_DISABLED
+		mi.set_surface_override_material(0, m)
+
+
+func _attach_hair(file: String, color: Color) -> Node3D:
+	var scene: PackedScene = _scene(HAIR_DIR + file + ".gltf")
+	if scene == null:
+		return null
+	var node: Node3D = scene.instantiate()
+	var here: Transform3D = _head_rest[_body]
+	node.position = here.origin - _head_origin(str(HAIR_MADE_FOR.get(file, _body)))
+	_head_anchor.add_child(node)
+	for n in node.find_children("*", "MeshInstance3D", true, false):
+		_tint(n, color)
+	return node
+
+
+## Where the head bone of body `b` sits at rest.
+func _head_origin(b: String) -> Vector3:
+	if not _head_rest.has(b):
+		var scene: PackedScene = _scene(BASE + str(BODY_FILE[b]))
+		var tmp: Node = scene.instantiate()
+		var sk: Skeleton3D = tmp.find_children("*", "Skeleton3D", true, false)[0]
+		_head_rest[b] = sk.get_bone_global_rest(sk.find_bone("Head"))
+		tmp.free()
+	var t: Transform3D = _head_rest[b]
+	return t.origin
+
+
+# ====================================================================== clothes
+
+func _rest(bone: String) -> Vector3:
+	return _skel.get_bone_global_rest(_skel.find_bone(bone)).origin
+
+
+## The body mesh again, with every vertex's rest position stored in CUSTOM0
+## (built once per body type), and one material for skin and clothes.
+func _build_body_material(body: String) -> void:
+	var src: Mesh = _body_mi.mesh
+	if not _body_meshes.has(body):
+		var arrays: Array = src.surface_get_arrays(0)
+		var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		var rest := PackedFloat32Array()
+		rest.resize(verts.size() * 3)
+		for i in range(verts.size()):
+			rest[i * 3] = verts[i].x
+			rest[i * 3 + 1] = verts[i].y
+			rest[i * 3 + 2] = verts[i].z
+		# keep only what the body needs; the source has extra UV sets in the
+		# custom channels, which would clash with the rest positions
+		var out: Array = []
+		out.resize(Mesh.ARRAY_MAX)
+		for k in [Mesh.ARRAY_VERTEX, Mesh.ARRAY_NORMAL, Mesh.ARRAY_TANGENT, Mesh.ARRAY_TEX_UV,
+				Mesh.ARRAY_BONES, Mesh.ARRAY_WEIGHTS, Mesh.ARRAY_INDEX]:
+			out[k] = arrays[k]
+		out[Mesh.ARRAY_CUSTOM0] = rest
+		var flags: int = Mesh.ARRAY_CUSTOM_RGB_FLOAT << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT
+		var weights: PackedFloat32Array = arrays[Mesh.ARRAY_WEIGHTS]
+		if weights.size() == verts.size() * 8:
+			flags |= Mesh.ARRAY_FLAG_USE_8_BONE_WEIGHTS
+		var mesh := ArrayMesh.new()
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, out, [], {}, flags)
+		_body_meshes[body] = mesh
+	var base_mat: Material = src.surface_get_material(0)
+	_body_mi.mesh = _body_meshes[body]
+	_skin_mat = ShaderMaterial.new()
+	_skin_mat.shader = BodyShader
+	if base_mat is StandardMaterial3D:
+		var sm: StandardMaterial3D = base_mat
+		_skin_mat.set_shader_parameter("skin_tex", sm.albedo_texture)
+		if sm.normal_texture != null:
+			_skin_mat.set_shader_parameter("normal_tex", sm.normal_texture)
+			_skin_mat.set_shader_parameter("has_normal", true)
+		if sm.roughness_texture != null:
+			_skin_mat.set_shader_parameter("rough_tex", sm.roughness_texture)
+			_skin_mat.set_shader_parameter("has_rough", true)
+	_body_mi.material_override = _skin_mat
+	_cloth_mat = _skin_mat
+	# where this body's neck, waist and ankles are
+	_cloth_mat.set_shader_parameter("neck_y", _rest("neck_01").y + 0.03)
+	_cloth_mat.set_shader_parameter("waist_y", _rest("pelvis").y + 0.09)
+	_cloth_mat.set_shader_parameter("top_hem_y", _rest("pelvis").y + 0.01)
+	_cloth_mat.set_shader_parameter("shoulder_x", absf(_rest("upperarm_l").x))
+	_cloth_mat.set_shader_parameter("ankle_y", _rest("foot_l").y + 0.035)
+
+
+func _apply_clothes(equipped: Dictionary) -> void:
+	for n in _extras:
+		(n as Node).queue_free()
+	_extras.clear()
+	if _cloth_mat == null:
+		return
+	var none := Color(0, 0, 0, 0)
+	var top: Color = none
+	var bottom: Color = none
+	var shoes: Color = none
+	if equipped.has("top"):
+		var it: Dictionary = Wardrobe.item(equipped["top"]["id"])
+		top = _item_color(it, equipped["top"])
+		var shoulder: float = absf(_rest("upperarm_l").x)
+		var elbow: float = absf(_rest("lowerarm_l").x)
+		var wrist: float = absf(_rest("hand_l").x)
+		var sleeve: float = lerpf(shoulder, elbow, 0.6)
+		match str(it.get("sleeve", "short")):
+			"none":
+				sleeve = shoulder + 0.005
+			"long":
+				sleeve = wrist - 0.015
+		_cloth_mat.set_shader_parameter("sleeve_x", sleeve)
+	if equipped.has("bottom"):
+		var it: Dictionary = Wardrobe.item(equipped["bottom"]["id"])
+		bottom = _item_color(it, equipped["bottom"])
+		var hem: float = _rest("foot_l").y + 0.05
+		if str(it.get("leg", "long")) == "short":
+			hem = _rest("calf_l").y + 0.10
+		_cloth_mat.set_shader_parameter("leg_hem_y", hem)
+		_cloth_mat.set_shader_parameter("denim", 1.0 if bool(it.get("denim", false)) else 0.0)
+	if equipped.has("shoes"):
+		var it: Dictionary = Wardrobe.item(equipped["shoes"]["id"])
+		shoes = _item_color(it, equipped["shoes"])
+		_cloth_mat.set_shader_parameter("shoe_shine", 1.0 if bool(it.get("shiny", false)) else 0.0)
+	_cloth_mat.set_shader_parameter("top_color", top)
+	_cloth_mat.set_shader_parameter("bottom_color", bottom)
+	_cloth_mat.set_shader_parameter("shoe_color", shoes)
+
+	if equipped.has("glasses"):
+		_add_glasses(Wardrobe.item(equipped["glasses"]["id"]), equipped["glasses"])
+	if equipped.has("hat"):
+		_add_hat(Wardrobe.item(equipped["hat"]["id"]), equipped["hat"])
+	if equipped.has("ring"):
+		_add_ring(Wardrobe.item(equipped["ring"]["id"]))
+
+
+func _item_color(it: Dictionary, worn: Dictionary) -> Color:
+	var c: Color = Wardrobe.PALETTE[Wardrobe.color_index(it, int(worn.get("color", -1)))]
+	return Color(c.r, c.g, c.b, 1.0)
+
+
+func _mat(color: Color, rough: float, metal: float = 0.0) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.albedo_color = color
+	m.roughness = rough
+	m.metallic = metal
+	if color.a < 1.0:
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	return m
+
+
+func _shape(parent: Node3D, mesh: Mesh, m: Material, pos: Vector3, rot_deg: Vector3 = Vector3.ZERO) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	mi.mesh = mesh
+	mi.material_override = m
+	mi.position = pos
+	mi.rotation_degrees = rot_deg
+	parent.add_child(mi)
+	return mi
+
+
+func _add_glasses(it: Dictionary, worn: Dictionary) -> void:
+	var root := Node3D.new()
+	_head_anchor.add_child(root)
+	_extras.append(root)
+	root.position = Vector3(0.0, _eye.y, _eye.z + 0.022)
+	var metal: bool = bool(it.get("metal", false))
+	var frame: StandardMaterial3D = _mat(_item_color(it, worn), 0.35 if metal else 0.5, 1.0 if metal else 0.0)
+	var dark: bool = str(it.get("lens", "clear")) == "dark"
+	var lens: StandardMaterial3D = _mat(Color(0.05, 0.05, 0.07, 0.92) if dark else Color(0.75, 0.9, 1.0, 0.22), 0.1)
+	for sx in [-1.0, 1.0]:
+		var x: float = float(sx) * 0.033
+		var rim := TorusMesh.new()
+		rim.inner_radius = 0.022
+		rim.outer_radius = 0.027
+		rim.rings = 20
+		rim.ring_segments = 8
+		_shape(root, rim, frame, Vector3(x, 0.0, 0.0), Vector3(90, 0, 0))
+		var glass := CylinderMesh.new()
+		glass.top_radius = 0.023
+		glass.bottom_radius = 0.023
+		glass.height = 0.003
+		glass.radial_segments = 20
+		_shape(root, glass, lens, Vector3(x, 0.0, 0.0), Vector3(90, 0, 0))
+		var arm := BoxMesh.new()
+		arm.size = Vector3(0.004, 0.004, 0.11)
+		_shape(root, arm, frame, Vector3(float(sx) * 0.062, 0.004, -0.055))
+	var bridge := BoxMesh.new()
+	bridge.size = Vector3(0.016, 0.004, 0.004)
+	_shape(root, bridge, frame, Vector3(0.0, 0.004, 0.0))
+
+
+func _add_hat(it: Dictionary, worn: Dictionary) -> void:
+	var root := Node3D.new()
+	_head_anchor.add_child(root)
+	_extras.append(root)
+	# centre of the skull, a little above and behind the eyes
+	root.position = Vector3(0.0, _eye.y + 0.062, _eye.z - 0.085)
+	var m: StandardMaterial3D = _mat(_item_color(it, worn), 0.85)
+	var shape: String = str(it.get("shape", "cap"))
+	if shape == "cap" or shape == "beanie":
+		var dome := SphereMesh.new()
+		dome.radius = 0.104 if shape == "cap" else 0.108
+		dome.height = dome.radius * (1.0 if shape == "cap" else 1.15)
+		dome.is_hemisphere = true
+		_shape(root, dome, m, Vector3.ZERO)
+		if shape == "cap":
+			var brim := CylinderMesh.new()
+			brim.top_radius = 0.085
+			brim.bottom_radius = 0.085
+			brim.height = 0.008
+			var b: MeshInstance3D = _shape(root, brim, m, Vector3(0.0, 0.004, 0.10))
+			b.scale = Vector3(1.0, 1.0, 1.1)
+		else:
+			var cuff := CylinderMesh.new()
+			cuff.top_radius = 0.110
+			cuff.bottom_radius = 0.110
+			cuff.height = 0.04
+			_shape(root, cuff, _mat(_item_color(it, worn).darkened(0.2), 0.9), Vector3(0.0, 0.012, 0.0))
+	else:
+		var wide: bool = shape == "cowboy"
+		var crown := CylinderMesh.new()
+		crown.top_radius = 0.092
+		crown.bottom_radius = 0.108
+		crown.height = 0.11 if wide else 0.095
+		_shape(root, crown, m, Vector3(0.0, 0.07, 0.0))
+		var brim := CylinderMesh.new()
+		brim.top_radius = 0.23 if wide else 0.165
+		brim.bottom_radius = brim.top_radius
+		brim.height = 0.008
+		_shape(root, brim, m, Vector3(0.0, 0.02, 0.0))
+		var band := CylinderMesh.new()
+		band.top_radius = 0.109
+		band.bottom_radius = 0.110
+		band.height = 0.02
+		_shape(root, band, _mat(Color(0.75, 0.6, 0.3) if wide else Color(0.3, 0.3, 0.33), 0.6), Vector3(0.0, 0.035, 0.0))
+
+
+func _add_ring(it: Dictionary) -> void:
+	var root := Node3D.new()
+	_hand_anchor.add_child(root)
+	_extras.append(root)
+	# on the ring finger, between the knuckle and the first joint (the arm points along -X at rest)
+	var knuckle: Vector3 = _rest("ring_02_r")
+	var joint: Vector3 = _rest("ring_03_r")
+	root.position = knuckle.lerp(joint, 0.45)
+	var color: Color = it.get("metal_color", Color(1.0, 0.8, 0.3))
+	var band := TorusMesh.new()
+	band.inner_radius = 0.0095
+	band.outer_radius = 0.0145
+	band.rings = 16
+	band.ring_segments = 8
+	_shape(root, band, _mat(color, 0.3, 0.45), Vector3.ZERO, Vector3(0, 0, 90))
+	if bool(it.get("gem", false)):
+		var gem := SphereMesh.new()
+		gem.radius = 0.008
+		gem.height = 0.016
+		var gm: StandardMaterial3D = _mat(Color(0.8, 0.95, 1.0), 0.05, 0.3)
+		gm.emission_enabled = true
+		gm.emission = Color(0.6, 0.85, 1.0)
+		gm.emission_energy_multiplier = 0.8
+		_shape(root, gem, gm, Vector3(0.0, 0.016, 0.0))
+
+
+# ====================================================================== poses
+
+## Where a bone is right now in the model's space, worked out from the local
+## poses up the chain (so it is right even in the middle of posing).
+## Poses (see POSES): "stand", "talk", "walk", "walk_formal", "sit",
+## "sit_relaxed", "sit_talk", "work", "reach", "tray", "tray_walk", "smoke",
+## "piano", "dance". `speed` scales the animation (walkers match their pace).
+## Calling it again with the same pose does nothing, so it is cheap.
+func set_pose(p: String, speed: float = 1.0) -> void:
+	pose = p
+	if _player == null:
+		return
+	var entry: Array = POSES.get(p, POSES["stand"])
+	_layer.mode = entry[1]
+	_player.speed_scale = speed
+	if _playing != entry[0] and is_inside_tree():
+		_playing = entry[0]
+		_player.play(entry[0], 0.35)
+		# start at a random point so a room full of people is not in step
+		_player.seek(randf() * _player.current_animation_length, false)
+
+
+## Kept for older callers: real animations keep the feet on the floor.
+func walk_drop(_t: float) -> float:
+	return 0.0
+
+
+## Where a bone is right now, in world space (to put a tray or cigarette in a hand).
+func bone_world_position(bone: String) -> Vector3:
+	if _skel == null:
+		return global_position
+	var b: int = _skel.find_bone(bone)
+	if b < 0:
+		return global_position
+	return _skel.global_transform * _skel.get_bone_global_pose(b).origin
+
+
+## Where the ring finger is right now, in world space (for pointing a camera at it).
+func ring_finger_position() -> Vector3:
+	if _hand_anchor == null:
+		return global_position + Vector3(0, 0.8, 0)
+	return (_hand_anchor.get_parent() as Node3D).global_position
+
+
+## The character's height (y) so that, seated, it rests on a seat whose top
+## is at `seat_y`. Place it SIT_BACK metres in front of the seat's centre.
+func seated_offset(seat_y: float) -> float:
+	return seat_y - SIT_SEAT

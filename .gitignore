@@ -1,0 +1,16 @@
+# Godot rebuilds this cache on its own; it is big and differs per computer
+.godot/
+
+# Godot exports and temporary files
+/export/
+/build/
+*.tmp
+*.translation
+export_presets.cfg
+
+# macOS
+.DS_Store
+
+# Player accounts, logins and passwords are NOT in this folder (they live in
+# ~/Library/Application Support/Godot/app_userdata/Poker Server/), so they are
+# never uploaded. Keep it that way.

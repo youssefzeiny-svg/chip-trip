@@ -1,0 +1,204 @@
+extends Node
+## ALL RPCs live in this one script, on a node at /root/Main/Net, so the path
+## and function list are identical on the server and on every client.
+##
+## Client -> server calls are "any_peer" and are ALWAYS re-validated by the server.
+## Server -> client calls are "authority" (only the server, peer 1, may send them).
+##
+## A client (debug UI today, a 3D scene later) listens to the signals below and
+## sends requests with e.g.  net.rpc_find_game.rpc_id(1, 6, -1, 1, 500)
+##
+## Order of play: log in (rpc_login / rpc_register / rpc_login_token) -> the
+## server answers auth_ok + lobby -> rpc_find_game -> table states.
+
+# ---- signals a client UI connects to
+signal lobby_received(info)                # {"online": int, "playing": int, "tables": int}
+signal joined(room_id, seat)
+signal left(bankroll)
+signal table_state_received(state)
+signal hand_result_received(result)
+signal error_received(message)
+signal auth_ok(profile, token, is_new)     # token is "" unless "remember me" was asked for
+signal auth_failed(message)
+signal profile_received(profile)           # fresh account numbers (chips, level, XP ...)
+signal daily_claimed(amount, streak)
+signal level_up(level)
+
+## Set by main.gd on the server only.
+var server = null
+
+
+# =============================================================== client -> server
+
+## Create an account and log in. `remember` asks for a "remember me" token.
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_register(player_name: String, password: String, remember: bool) -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_register(multiplayer.get_remote_sender_id(), player_name, password, remember)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_login(player_name: String, password: String, remember: bool) -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_login(multiplayer.get_remote_sender_id(), player_name, password, remember)
+
+
+## Log in with the token a previous "remember me" login returned.
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_login_token(player_name: String, token: String) -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_login_token(multiplayer.get_remote_sender_id(), player_name, token)
+
+
+## token: the saved "remember me" token to forget ("" if there is none).
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_logout(token: String) -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_logout(multiplayer.get_remote_sender_id(), token)
+
+
+## Body, skin, hair (see shared/wardrobe.gd for the dictionary).
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_set_look(look: Dictionary) -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_set_look(multiplayer.get_remote_sender_id(), look)
+
+
+## Buy a wardrobe item with chips and put it on, in this colour.
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_buy_item(id: String, color: int) -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_buy_item(multiplayer.get_remote_sender_id(), id, color)
+
+
+## Wear an owned item (id "" = take that slot off).
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_equip(slot: String, id: String, color: int) -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_equip(multiplayer.get_remote_sender_id(), slot, id, color)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_claim_daily() -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_claim_daily(multiplayer.get_remote_sender_id())
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_request_lobby() -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_request_lobby(multiplayer.get_remote_sender_id())
+
+
+## Matchmaking: "seat me at a table like this". The server finds one with a
+## free seat or opens a new one. seats: 6 or 9. venue: 0..3, or -1 for any.
+## stakes: index into GameOptions.STAKES.
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_find_game(seats: int, venue: int, stakes: int, buy_in: int) -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_find_game(multiplayer.get_remote_sender_id(), seats, venue, stakes, buy_in)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_leave() -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_leave(multiplayer.get_remote_sender_id())
+
+
+## action: "fold" | "check" | "call" | "raise" | "allin".  amount = raise-to total.
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_action(action: String, amount: int) -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_action(multiplayer.get_remote_sender_id(), action, amount)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_rebuy(amount: int) -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_rebuy(multiplayer.get_remote_sender_id(), amount)
+
+
+## Skip the coming hands but keep the seat (rpc_sit_in comes back).
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_sit_out() -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_sit_out(multiplayer.get_remote_sender_id())
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_sit_in() -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_sit_in(multiplayer.get_remote_sender_id())
+
+
+# =============================================================== server -> client
+
+@rpc("authority", "call_remote", "reliable")
+func rpc_lobby(info: Dictionary) -> void:
+	lobby_received.emit(info)
+
+
+@rpc("authority", "call_remote", "reliable")
+func rpc_joined(room_id: int, seat: int) -> void:
+	joined.emit(room_id, seat)
+
+
+@rpc("authority", "call_remote", "reliable")
+func rpc_left(bankroll: int) -> void:
+	left.emit(bankroll)
+
+
+@rpc("authority", "call_remote", "reliable")
+func rpc_auth_ok(profile: Dictionary, token: String, is_new: bool) -> void:
+	auth_ok.emit(profile, token, is_new)
+
+
+@rpc("authority", "call_remote", "reliable")
+func rpc_auth_failed(message: String) -> void:
+	auth_failed.emit(message)
+
+
+@rpc("authority", "call_remote", "reliable")
+func rpc_profile(profile: Dictionary) -> void:
+	profile_received.emit(profile)
+
+
+@rpc("authority", "call_remote", "reliable")
+func rpc_daily_claimed(amount: int, streak: int) -> void:
+	daily_claimed.emit(amount, streak)
+
+
+@rpc("authority", "call_remote", "reliable")
+func rpc_level_up(level: int) -> void:
+	level_up.emit(level)
+
+
+## Personalised snapshot of the table: public info + "you", "hole", "legal".
+@rpc("authority", "call_remote", "reliable")
+func rpc_table_state(state: Dictionary) -> void:
+	table_state_received.emit(state)
+
+
+@rpc("authority", "call_remote", "reliable")
+func rpc_hand_result(result: Dictionary) -> void:
+	hand_result_received.emit(result)
+
+
+@rpc("authority", "call_remote", "reliable")
+func rpc_error(message: String) -> void:
+	error_received.emit(message)
