@@ -813,12 +813,18 @@ func set_density(level: int) -> void:
 func _process(delta: float) -> void:
 	_time += delta
 	_frame += 1
-	# gather walkers once, so each walker only checks the other walkers
+	# gather everyone on their feet once (walking or standing), so each walker
+	# only checks those, not the seated crowd
 	_walker_pos.clear()
 	_walker_ids.clear()
 	for d in _agents:
-		if d["state"] == "walk" and (d["avatar"] as Node3D).visible:
+		if (d["state"] == "walk" or d["state"] == "wait") and (d["avatar"] as Node3D).visible:
 			_walker_pos.append((d["avatar"] as Node3D).position)
+			_walker_ids.append(d)
+	for d in _statics:
+		var sa: Node3D = d["avatar"]
+		if sa.visible and not str(sa.get("pose")).begins_with("sit") and sa.get("pose") != "piano":
+			_walker_pos.append(sa.position)
 			_walker_ids.append(d)
 	for d in _agents:
 		_tick(d, delta)
@@ -888,14 +894,15 @@ func _tick(d: Dictionary, delta: float) -> void:
 			var flat := Vector3(target.x - a.position.x, 0, target.z - a.position.z)
 			var dist: float = flat.length()
 			var step: float = float(d["speed"]) * delta
-			# slow down behind someone else walking the same way
-			step *= _crowding(d, flat)
-			if dist <= step:
+			if dist <= maxf(step, 0.12):
 				a.position = Vector3(target.x, a.position.y, target.z)
 				d["next"] = i + 1
 			else:
-				a.position += flat / dist * step
-				var want: float = atan2(flat.x, flat.z)
+				# step around people instead of through them
+				var steer: Array = _steer(d, flat / dist)
+				var dir: Vector3 = steer[0]
+				a.position += dir * step * float(steer[1])
+				var want: float = atan2(dir.x, dir.z)
 				a.rotation.y = lerp_angle(a.rotation.y, want, minf(1.0, delta * 8.0))
 		"wait":
 			d["timer"] = float(d["timer"]) - delta
@@ -920,6 +927,47 @@ func _tick(d: Dictionary, delta: float) -> void:
 		tray.global_position = a.bone_world_position("hand_r") + Vector3(0, 0.05, 0)
 	elif d["tray"] != null:
 		(d["tray"] as Node3D).visible = false
+
+
+## Where to actually step: the way to the target, bent away from anyone
+## close by. When someone is right ahead, keep to the right (both people do,
+## so they pass each other). Returns [direction, speed factor].
+func _steer(d: Dictionary, want: Vector3) -> Array:
+	var a: Node3D = d["avatar"]
+	var here: Vector3 = a.position
+	var right := Vector3(-want.z, 0.0, want.x)
+	var push := Vector3.ZERO
+	var slow := 1.0
+	for idx in range(_walker_pos.size()):
+		if _walker_ids[idx] == d:
+			continue
+		var rel: Vector3 = _walker_pos[idx] - here
+		rel.y = 0.0
+		var dist: float = rel.length()
+		if dist > 1.3 or dist < 0.001:
+			continue
+		var ahead: float = rel.dot(want)
+		if ahead < -0.2:
+			continue                       # behind us: not our problem
+		var side: float = rel.dot(right)
+		# keep personal space
+		if dist < 0.75:
+			push -= rel / dist * (0.75 - dist) / 0.75
+		# someone in our path: veer right (or left if they are already on our right)
+		if ahead > 0.0 and absf(side) < 0.6:
+			var k: float = (1.3 - ahead) / 1.3
+			push += right * (k if side <= 0.0 else -k) * 0.9
+			if ahead < 0.5:
+				slow = minf(slow, 0.55)
+	var dir: Vector3 = (want + push * 1.4)
+	dir.y = 0.0
+	if dir.length_squared() < 0.0001:
+		return [want, 0.3]
+	dir = dir.normalized()
+	# never walk backwards away from where we are going
+	if dir.dot(want) < 0.15:
+		dir = (dir + want * 0.6).normalized()
+	return [dir, slow]
 
 
 ## 1.0 = free to walk; less when someone is right in front.

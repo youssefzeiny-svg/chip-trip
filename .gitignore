@@ -14,3 +14,6 @@ export_presets.cfg
 # Player accounts, logins and passwords are NOT in this folder (they live in
 # ~/Library/Application Support/Godot/app_userdata/Poker Server/), so they are
 # never uploaded. Keep it that way.
+
+# Notes for Claude: kept on this computer, not uploaded
+CLAUDE.md

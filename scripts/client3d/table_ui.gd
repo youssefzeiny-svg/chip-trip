@@ -11,6 +11,8 @@ extends CanvasLayer
 
 const Card2D = preload("res://scripts/client3d/card_2d.gd")
 const Overlay = preload("res://scripts/client3d/overlay.gd")
+const Audio = preload("res://scripts/client3d/audio.gd")
+const SoundSettings = preload("res://scripts/client3d/sound_settings.gd")
 
 signal action_pressed(action: String, amount: int)
 signal leave_pressed
@@ -36,6 +38,9 @@ var allow_reload := false          # demo only: lets you refill an empty wallet
 var menu_enabled := true           # false while the lobby screens are in front
 
 var _menu_panel: Control
+var _menu_main: Control
+var _menu_settings: Control
+var _settings
 var _menu_sit: Button
 var _menu_leave: Button
 var _sitting_out := false
@@ -497,10 +502,33 @@ func _build_menu(root: Control) -> void:
 		_menu_panel.visible = false
 		leave_pressed.emit())
 	col.add_child(_menu_leave)
+	var settings_btn := _button("Settings", 200, 46)
+	settings_btn.pressed.connect(func(): _show_settings(true))
+	col.add_child(settings_btn)
 	if not OS.has_feature("web"):   # a browser tab cannot be "quit"
 		var quit := _button("Quit game", 200, 40)
 		quit.pressed.connect(func(): get_tree().quit())
 		col.add_child(quit)
+	_menu_main = col
+
+	# the settings page lives in the same panel; Back returns to the menu
+	var page := VBoxContainer.new()
+	page.add_theme_constant_override("separation", 14)
+	page.visible = false
+	panel.add_child(page)
+	_settings = SoundSettings.new()
+	page.add_child(_settings)
+	var back := _button("Back", 200, 44)
+	back.pressed.connect(func(): _show_settings(false))
+	page.add_child(back)
+	_menu_settings = page
+
+
+func _show_settings(on: bool) -> void:
+	_menu_main.visible = not on
+	_menu_settings.visible = on
+	if on:
+		_settings.refresh()
 
 
 func toggle_menu() -> void:
@@ -508,6 +536,7 @@ func toggle_menu() -> void:
 		_menu_panel.visible = false
 		return
 	_menu_panel.visible = not _menu_panel.visible
+	_show_settings(false)
 	_refresh_menu()
 
 
@@ -524,7 +553,7 @@ func _refresh_menu() -> void:
 
 func _build_help(root: Control) -> void:
 	_help = _label(13, Color(1, 1, 1, 0.55))
-	_help.text = "Drag: look around   Scroll / pinch: zoom   V: change view   R: reset view   F: fold   C: check/call   Esc: menu   F3: FPS"
+	_help.text = "Drag: look around   Scroll / pinch: zoom   V: change view   R: reset view   F: fold   C: check/call   M: mute   Esc: menu   F3: FPS"
 	_help.add_theme_constant_override("outline_size", 3)
 	root.add_child(_help)
 	_pin(_help, 0.5, 1.0, Vector2(0, 6))
@@ -604,7 +633,10 @@ func set_board(board: Array) -> void:
 
 func update_actions(state: Dictionary) -> void:
 	_legal = state.get("legal", {})
+	var was_my_turn: bool = _my_turn
 	_my_turn = not _legal.is_empty()
+	if _my_turn and not was_my_turn:
+		Audio.sfx("turn")
 	_waiting = int(state.get("phase", 0)) == 0
 	_pot = int(state.get("pot", 0))
 	_cur_bet = int(state.get("current_bet", 0))

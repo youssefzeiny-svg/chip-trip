@@ -20,6 +20,7 @@ signal retry_pressed
 const GameOptions = preload("res://scripts/shared/game_options.gd")
 const Venues = preload("res://scripts/client3d/venues.gd")
 const WardrobePanel = preload("res://scripts/client3d/wardrobe_panel.gd")
+const SoundSettings = preload("res://scripts/client3d/sound_settings.gd")
 
 const GOLD := Color(1.0, 0.84, 0.35)
 const SOFT := Color(0.75, 0.8, 0.9)
@@ -30,6 +31,7 @@ var _pages: Dictionary = {}      # page name -> Control
 var _page := ""
 var _profile: Dictionary = {}
 var _wardrobe
+var _settings
 var _creating := false           # first login: choosing a character before anything else
 var _welcome_is_new := false
 
@@ -115,6 +117,7 @@ func _ready() -> void:
 	_build_map(_new_page(col, "map"))
 	_build_buyin(_new_page(col, "buyin"))
 	_build_wardrobe(_new_page(col, "wardrobe"))
+	_build_settings(_new_page(col, "settings"))
 	show_status("")
 
 
@@ -301,6 +304,10 @@ func _build_lobby(page: VBoxContainer) -> void:
 	_online = _label("", 14, SOFT, true)
 	page.add_child(_online)
 
+	var settings_btn := _button("Settings")
+	settings_btn.pressed.connect(func(): _show("settings"))
+	page.add_child(settings_btn)
+
 	var logout := _button("Log out", 38)
 	logout.add_theme_font_size_override("font_size", 15)
 	logout.pressed.connect(func(): logout_pressed.emit())
@@ -314,6 +321,12 @@ func _build_wardrobe(page: VBoxContainer) -> void:
 	_wardrobe.buy_requested.connect(func(id: String, color: int): buy_requested.emit(id, color))
 	_wardrobe.equip_requested.connect(func(slot: String, id: String, color: int): equip_requested.emit(slot, id, color))
 	_wardrobe.closed.connect(func(): show_lobby())
+
+
+func _build_settings(page: VBoxContainer) -> void:
+	_settings = SoundSettings.new()
+	page.add_child(_settings)
+	_back(page, "lobby")
 
 
 func _build_size(page: VBoxContainer) -> void:
@@ -395,6 +408,8 @@ func _show(page_name: String) -> void:
 		(_pages[key] as Control).visible = key == page_name
 	if page_name == "buyin":
 		_enter_buyin()
+	if page_name == "settings" and _settings != null:
+		_settings.refresh()
 
 
 ## A plain message ("Connecting ..."), optionally with a "Try again" button.

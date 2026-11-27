@@ -24,6 +24,7 @@ var _pivot: Node3D
 
 const Card2D = preload("res://scripts/client3d/card_2d.gd")
 const CardBack2D = preload("res://scripts/client3d/card_back_2d.gd")
+const Audio = preload("res://scripts/client3d/audio.gd")
 const TEX_W := 176     # pixels; the card picture is drawn once at this size
 
 ## One small off-screen viewport per card face (and one for the back), drawn
@@ -133,6 +134,7 @@ func flip(up: bool, animate: bool = true) -> void:
 		_pivot.rotation.z = target
 		_pivot.position.y = 0.0
 		return
+	Audio.sfx("flip", -4.0)
 	var tw := create_tween()
 	tw.set_parallel(true)
 	tw.tween_property(_pivot, "rotation:z", target, 0.30)

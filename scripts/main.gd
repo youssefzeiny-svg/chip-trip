@@ -31,6 +31,7 @@ const DebugClientScript = preload("res://scripts/client/debug_client.gd")
 const TableViewScript = preload("res://scripts/client3d/table_view.gd")
 const DemoDriverScript = preload("res://scripts/client3d/demo_driver.gd")
 const OnlineDriverScript = preload("res://scripts/client3d/online_driver.gd")
+const AudioScript = preload("res://scripts/client3d/audio.gd")
 
 const DEFAULT_PORT := 7777
 
@@ -62,6 +63,7 @@ func _ready() -> void:
 		add_child(ui)
 	elif not args.has("demo"):
 		_setup_window()
+		add_child(AudioScript.new())
 		if not args.has("online") and web_address == "" and address == "127.0.0.1":
 			_ensure_local_server(port)
 		var net = _make_net()
@@ -79,6 +81,7 @@ func _ready() -> void:
 		add_child(driver)
 	else:
 		_setup_window()
+		add_child(AudioScript.new())
 		var view = TableViewScript.new()
 		view.name = "TableView"
 		view.demo_mode = true

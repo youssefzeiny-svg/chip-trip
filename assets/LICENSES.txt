@@ -5,3 +5,19 @@ animations/   Quaternius - Universal Animation Library (Standard) https://quater
 textures/     Poly Haven - 1K PBR textures                         https://polyhaven.com
 hdri/         Poly Haven - 2K HDR skies                            https://polyhaven.com
               rooftop_night, shanghai_bund, small_harbour_sunset, warm_restaurant_night
+audio/sfx/    Kenney - Casino Audio + UI Audio (CC0)              https://kenney.nl
+audio/music/  Pixabay Content License (free, no attribution, may not be
+audio/ambience/ resold on their own). Human-made tracks only.  https://pixabay.com
+              marina_1  "Afro House" - ArtIssizm
+              marina_2  "Chilling is believing (afropop instrumental)" - JoshuaHudesMusic
+              skyline_1 "Modern Deep House" - ArtIssizm
+              skyline_2 "Classic Deep House" - -SunSet-
+              alley_1   "Industrial Metal" - 331music
+              alley_2   "Grunge Music" - 331music
+              alley_3   "190501 - Dark / Industrial / Ambient" - WELC0MEИ0
+              vault_1   "Genesis - pop rap beat" - AmsleyBeats
+              vault_2   "hip hop beat" - ENheee
+              ambience: casino floor (Phoenix AZ), large crowd, busy restaurant,
+              sea + seagulls, harbour seagulls, NYC rooftop night, busy bar,
+              night city side street (freesound community / jadeallencook /
+              DOBCommunications / JonathanSlatterMusic via Pixabay)

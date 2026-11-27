@@ -23,6 +23,7 @@ const HandEvaluator = preload("res://scripts/engine/hand_evaluator.gd")
 const Avatar = preload("res://scripts/client3d/avatar.gd")
 const Wardrobe = preload("res://scripts/shared/wardrobe.gd")
 const FeltShader = preload("res://scripts/client3d/felt.gdshader")
+const Audio = preload("res://scripts/client3d/audio.gd")
 
 const PHASE_WAITING := 0
 
@@ -104,6 +105,8 @@ func _ready() -> void:
 
 	set_venue(venue_index)
 	set_quality(_quality)
+	if demo_mode:
+		Audio.set_menu(false)     # the demo starts straight at the table
 
 
 func _process(delta: float) -> void:
@@ -153,6 +156,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 
 func set_venue(index: int) -> void:
 	venue_index = clampi(index, 0, Venues.VENUES.size() - 1)
+	Audio.set_venue(venue_index)
 	_ui.select_venue(venue_index)
 	_free_node(_venue_root)
 	_venue_root = Node3D.new()
@@ -174,6 +178,7 @@ func set_venue(index: int) -> void:
 ## False while the lobby screens cover the table, so Esc does not open the
 ## in-game menu behind them.
 func set_ingame(on: bool) -> void:
+	Audio.set_menu(not on)
 	_ui.menu_enabled = on
 	if not on:
 		_ui.close_menu()
@@ -205,6 +210,7 @@ func apply_state(state: Dictionary, animate: bool = true) -> void:
 	var hand_id: int = int(state.get("hand_id", 0))
 	if _last_hand != -1 and hand_id != _last_hand:
 		_clear_cards()          # a new hand: sweep the old cards away
+		Audio.sfx("shuffle")
 		_ui.clear_banner()
 		_winners.clear()
 	var first_sync: bool = (_last_hand == -1)
@@ -252,6 +258,7 @@ func show_result(result: Dictionary) -> void:
 			_winners[wi] = true
 			who.append(str(names.get(wi, "Seat %d" % wi)))
 			_fly_chips(POT_POS, _on_ellipse(wi, HOLE_R, TABLE_Y + 0.01), share)
+			Audio.sfx("win")
 		var line: String = "%s wins %d" % [" & ".join(who), int(p["amount"])]
 		if str(p.get("hand", "")) != "":
 			line += " with " + str(p["hand"])
@@ -568,8 +575,17 @@ func _build_seats() -> void:
 
 # ====================================================================== state -> visuals
 
+var _last_actions: Dictionary = {}
+
 func _update_seats(state: Dictionary) -> void:
 	var seats_arr: Array = state["seats"]
+	# a knock on the table when someone checks
+	for sv in seats_arr:
+		var act: String = str(sv.get("last_action", ""))
+		var key: int = int(sv["i"])
+		if act != _last_actions.get(key, "") and act == "CHECK":
+			Audio.sfx("check")
+		_last_actions[key] = act
 	var to_act: int = int(state.get("to_act", -1))
 	var button: int = int(state.get("button", -1))
 	var waiting: bool = int(state.get("phase", 0)) == PHASE_WAITING
@@ -658,6 +674,7 @@ func _sync_hole_cards(state: Dictionary, animate: bool) -> void:
 					var delay: float = (float(k) * float(in_hand) + float(order)) * 0.10
 					var tw: Tween = c.create_tween()
 					tw.tween_interval(delay)
+					tw.tween_callback(Audio.sfx.bind("deal", -4.0 if i != _you else 0.0))
 					tw.tween_property(c, "position", target, 0.35).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 					if i == _you:
 						tw.tween_callback(c.flip.bind(true, true))
@@ -674,6 +691,7 @@ func _sync_hole_cards(state: Dictionary, animate: bool) -> void:
 func _muck(seat: int) -> void:
 	var pair: Array = _hole_cards[seat]
 	_hole_cards.erase(seat)
+	Audio.sfx("muck")
 	for c in pair:
 		var tw: Tween = c.create_tween()
 		tw.tween_property(c, "position", DECK_POS, 0.3)
@@ -695,6 +713,7 @@ func _sync_board(state: Dictionary, animate: bool) -> void:
 			c.position = DECK_POS
 			var tw: Tween = c.create_tween()
 			tw.tween_interval(float(k - first_new) * 0.18)
+			tw.tween_callback(Audio.sfx.bind("deal"))
 			tw.tween_property(c, "position", target, 0.35).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 			tw.tween_callback(c.flip.bind(true, true))
 		else:
@@ -716,6 +735,10 @@ func _update_bets(state: Dictionary) -> void:
 		if b != shown:
 			if b == 0 and shown > 0 and not waiting:
 				_fly_chips(d["bet"].position, POT_POS, shown)   # street over: bets sweep into the pot
+				Audio.sfx("pot", -3.0)
+			elif b > shown:
+				var all_in: bool = bool(seats_arr[i]["all_in"])
+				Audio.sfx("allin" if all_in else "bet")
 			d["bet"].set_amount(b)
 			d["bet_shown"] = b
 	if not waiting:
