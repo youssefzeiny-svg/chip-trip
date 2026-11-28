@@ -13,6 +13,8 @@ extends RefCounted
 
 const Progression = preload("res://scripts/shared/progression.gd")
 const Wardrobe = preload("res://scripts/shared/wardrobe.gd")
+const HandEvaluator = preload("res://scripts/engine/hand_evaluator.gd")
+const HISTORY_SIZE := 20         # recent hands kept per player
 
 const VERSION := 1
 const HASH_ROUNDS := 5000
@@ -126,6 +128,10 @@ func _normalize(raw: Dictionary) -> Dictionary:
 		"xp": int(raw.get("xp", 0)),
 		"hands_played": int(raw.get("hands_played", 0)),
 		"hands_won": int(raw.get("hands_won", 0)),
+		"biggest_pot": int(raw.get("biggest_pot", 0)),
+		"best_hand": int(raw.get("best_hand", -1)),      # index into HandEvaluator.CATEGORY_NAMES
+		"net": int(raw.get("net", 0)),                   # chips won minus lost at tables, all time
+		"history": _clean_history(raw.get("history", [])),
 		"look": Wardrobe.clean_look(raw.get("look", {})),
 		"unlocked": unlocked,
 		"equipped": equipped,
@@ -219,6 +225,10 @@ func register(p_name: String, password: String, now: int) -> Dictionary:
 		"xp": 0,
 		"hands_played": 0,
 		"hands_won": 0,
+		"biggest_pot": 0,
+		"best_hand": -1,
+		"net": 0,
+		"history": [],
 		"look": Wardrobe.default_look(),
 		"unlocked": [],
 		"equipped": {},
@@ -343,6 +353,89 @@ func cash_out(key: String, amount: int) -> void:
 # ------------------------------------------------------------------ progress
 
 ## Returns the level reached if this XP caused a level-up, otherwise 0.
+static func _clean_history(raw: Variant) -> Array:
+	var out: Array = []
+	if typeof(raw) != TYPE_ARRAY:
+		return out
+	for e in raw:
+		if typeof(e) != TYPE_DICTIONARY:
+			continue
+		var hole: Array = []
+		for c in e.get("hole", []):
+			hole.append(int(c))
+		var board: Array = []
+		for c in e.get("board", []):
+			board.append(int(c))
+		out.append({"time": int(e.get("time", 0)), "table": str(e.get("table", "")), "hole": hole,
+			"board": board, "net": int(e.get("net", 0)), "won": int(e.get("won", 0)),
+			"hand": str(e.get("hand", "")), "how": str(e.get("how", ""))})
+	return out.slice(maxi(0, out.size() - HISTORY_SIZE))
+
+
+## One finished hand for this player: what they held, what they made, and
+## how many chips they won or lost. Keeps the last HISTORY_SIZE hands and
+## the all-time records (biggest pot, best hand, net result).
+func record_hand(key: String, entry: Dictionary) -> void:
+	if not accounts.has(key):
+		return
+	var rec: Dictionary = accounts[key]
+	for f in [["history", []], ["net", 0], ["biggest_pot", 0], ["best_hand", -1]]:
+		if not rec.has(f[0]):
+			rec[f[0]] = f[1]
+	rec["history"].append(entry)
+	while rec["history"].size() > HISTORY_SIZE:
+		rec["history"].pop_front()
+	rec["net"] = int(rec["net"]) + int(entry["net"])
+	rec["biggest_pot"] = maxi(int(rec["biggest_pot"]), int(entry["won"]))
+	var cat: int = HandEvaluator.CATEGORY_NAMES.find(str(entry["hand"]))
+	if cat > int(rec["best_hand"]):
+		rec["best_hand"] = cat
+	dirty = true
+
+
+## Top players by chips (wallet + on a table) and by level, and where this
+## player ranks in each.
+func leaderboard(key: String, count: int = 10) -> Dictionary:
+	var rows: Array = []
+	for k in accounts.keys():
+		var r: Dictionary = accounts[k]
+		rows.append({"key": k, "name": r["name"], "chips": int(r["chips"]) + int(r["on_table"]),
+			"xp": int(r["xp"]), "level": Progression.level_for_xp(int(r["xp"]))})
+	var by_chips: Array = rows.duplicate()
+	by_chips.sort_custom(func(a, b): return a["chips"] > b["chips"])
+	var by_level: Array = rows.duplicate()
+	by_level.sort_custom(func(a, b): return a["xp"] > b["xp"])
+	var out := {"chips": [], "level": [], "my_chips_rank": 0, "my_level_rank": 0, "players": rows.size()}
+	for i in range(by_chips.size()):
+		if i < count:
+			out["chips"].append({"name": by_chips[i]["name"], "chips": by_chips[i]["chips"], "me": by_chips[i]["key"] == key})
+		if by_chips[i]["key"] == key:
+			out["my_chips_rank"] = i + 1
+	for i in range(by_level.size()):
+		if i < count:
+			out["level"].append({"name": by_level[i]["name"], "level": by_level[i]["level"], "me": by_level[i]["key"] == key})
+		if by_level[i]["key"] == key:
+			out["my_level_rank"] = i + 1
+	return out
+
+
+## Everything the Stats screen shows for this player.
+func stats(key: String) -> Dictionary:
+	var rec: Dictionary = accounts[key]
+	for f in [["history", []], ["net", 0], ["biggest_pot", 0], ["best_hand", -1]]:
+		if not rec.has(f[0]):
+			rec[f[0]] = f[1]
+	var best: int = int(rec["best_hand"])
+	var history: Array = rec["history"].duplicate(true)
+	history.reverse()       # newest first
+	return {
+		"hands_played": int(rec["hands_played"]), "hands_won": int(rec["hands_won"]),
+		"biggest_pot": int(rec["biggest_pot"]), "net": int(rec["net"]),
+		"best_hand": HandEvaluator.CATEGORY_NAMES[best] if best >= 0 else "",
+		"history": history, "leaderboard": leaderboard(key),
+	}
+
+
 func add_hand(key: String, won: bool) -> int:
 	if not accounts.has(key):
 		return 0

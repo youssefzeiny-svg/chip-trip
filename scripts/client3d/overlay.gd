@@ -14,7 +14,41 @@ const BORDER_WINNER := Color(1.0, 0.84, 0.30)
 var _plates: Array = []     # one Dictionary per seat
 var _bets: Array = []       # one Dictionary per seat: {"panel", "label"}
 var _pot_panel: PanelContainer
+var _bubbles: Dictionary = {}    # seat -> {"panel", "until"}
 var _pot_label: Label
+
+
+static var _stop_tex: ImageTexture = null
+
+## A red octagon with a white border and "OUT", drawn once.
+static func stop_texture() -> ImageTexture:
+	if _stop_tex != null:
+		return _stop_tex
+	var n := 192
+	var img := Image.create_empty(n, n, false, Image.FORMAT_RGBA8)
+	var c := Vector2(n * 0.5, n * 0.5)
+	for y in range(n):
+		for x in range(n):
+			var p := Vector2(x + 0.5, y + 0.5) - c
+			# distance to an octagon edge: max over 8 face directions
+			var d := 0.0
+			for k in range(8):
+				var a: float = TAU * (float(k) + 0.5) / 8.0
+				d = maxf(d, p.dot(Vector2(cos(a), sin(a))))
+			var r: float = n * 0.46
+			var col := Color(0, 0, 0, 0)
+			if d < r:
+				col = Color(0.95, 0.95, 0.95, 1.0) if d > r - 10.0 else Color(0.85, 0.08, 0.08, 1.0)
+				# soft glow at the very edge
+				col.a = clampf((r - d) / 2.0, 0.0, 1.0)
+			img.set_pixel(x, y, col)
+	# a white hand-held-up bar: the "stop" mark
+	for y in range(int(n * 0.44), int(n * 0.56)):
+		for x in range(int(n * 0.24), int(n * 0.76)):
+			img.set_pixel(x, y, Color(1, 1, 1, 1))
+	img.generate_mipmaps()
+	_stop_tex = ImageTexture.create_from_image(img)
+	return _stop_tex
 
 
 static func fmt(n: int) -> String:
@@ -220,6 +254,47 @@ func set_timer(i: int, t: float) -> void:
 		fill.bg_color = BORDER_ACTING.lerp(Color(1.0, 0.25, 0.2), clampf(1.0 - t * 2.0, 0.0, 1.0))
 
 
+## A speech bubble over a player's nameplate for a few seconds (chat, emote).
+func show_bubble(i: int, text: String, emote: bool) -> void:
+	if _bubbles.has(i):
+		(_bubbles[i]["panel"] as Control).queue_free()
+	var panel := PanelContainer.new()
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(1.0, 0.86, 0.40, 0.97) if emote else Color(0.97, 0.97, 0.95, 0.96)
+	sb.set_corner_radius_all(12)
+	sb.content_margin_left = 10.0
+	sb.content_margin_right = 10.0
+	sb.content_margin_top = 4.0
+	sb.content_margin_bottom = 5.0
+	sb.shadow_color = Color(0, 0, 0, 0.4)
+	sb.shadow_size = 4
+	panel.add_theme_stylebox_override("panel", sb)
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", 15 if not emote else 17)
+	l.add_theme_color_override("font_color", Color(0.08, 0.08, 0.1))
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	if text.length() > 26:
+		# long messages wrap inside a fixed-width bubble
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l.custom_minimum_size = Vector2(210, 0)
+	else:
+		l.autowrap_mode = TextServer.AUTOWRAP_OFF
+	panel.add_child(l)
+	add_child(panel)
+	_ignore_mouse(panel)
+	_bubbles[i] = {"panel": panel, "until": Time.get_ticks_msec() + (3000 if emote else 4500)}
+
+
+## Change just the small action line under a player's name (sit-out timer).
+func set_action_text(i: int, text: String) -> void:
+	if i < 0 or i >= _plates.size():
+		return
+	var l: Label = _plates[i]["action"]
+	l.text = text
+	l.visible = text != ""
+
+
 func place_plate(i: int, screen_pos: Vector2, on_screen: bool) -> void:
 	if i < 0 or i >= _plates.size():
 		return
@@ -228,6 +303,17 @@ func place_plate(i: int, screen_pos: Vector2, on_screen: bool) -> void:
 		panel.visible = false
 		return
 	panel.position = (screen_pos - Vector2(panel.size.x * 0.5, panel.size.y)).round()
+	if _bubbles.has(i):
+		var b: Dictionary = _bubbles[i]
+		var bp: Control = b["panel"]
+		if Time.get_ticks_msec() > int(b["until"]):
+			bp.queue_free()
+			_bubbles.erase(i)
+		else:
+			var pos: Vector2 = panel.position + Vector2(panel.size.x * 0.5 - bp.size.x * 0.5, -bp.size.y - 6.0)
+			if pos.y < 6.0:
+				pos.y = panel.position.y + panel.size.y + 6.0     # no room above: show it below the plate
+			bp.position = pos.round()
 
 
 func set_bet(i: int, amount: int, screen_pos: Vector2, on_screen: bool) -> void:

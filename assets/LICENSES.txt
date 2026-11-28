@@ -21,3 +21,13 @@ audio/ambience/ resold on their own). Human-made tracks only.  https://pixabay.c
               sea + seagulls, harbour seagulls, NYC rooftop night, busy bar,
               night city side street (freesound community / jadeallencook /
               DOBCommunications / JonathanSlatterMusic via Pixabay)
+models/       Poly Haven - scanned 3D models, 1K textures (CC0)   https://polyhaven.com
+paintings/    The Metropolitan Museum of Art, Open Access (public domain, CC0)
+              Cezanne "The Card Players"; de La Tour "The Fortune-Teller";
+              Caravaggio "The Musicians"; Vermeer "Study of a Young Woman";
+              Pissarro "The Boulevard Montmartre on a Winter Morning";
+              Van Gogh "Wheat Field with Cypresses"; Seurat "Circus Sideshow";
+              Degas "The Dance Class"; Winslow Homer "Palm Tree, Nassau",
+              "Sloop, Nassau", "The Gulf Stream"; Toulouse-Lautrec "Divan
+              Japonais", "Moulin Rouge: La Goulue", "Jane Avril",
+              "Ambassadeurs: Aristide Bruant". Shrunk to 2048 px.

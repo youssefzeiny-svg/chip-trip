@@ -15,7 +15,7 @@ const FIRST_HAND_DELAY_MS := 2000
 const NEXT_HAND_DELAY_MS := 5000
 const SAVE_EVERY_MS := 1000      # how often changed accounts are written to disk
 const MAX_AUTH_FAILURES := 8     # failed logins on one connection before it is dropped
-const MAX_TIMEOUTS := 2         # timeouts in a row before a player is sat out
+const IDLE_HANDS := 2           # hands in a row with no input before a player is sat out
 
 class Room:
 	var id := 0
@@ -25,11 +25,20 @@ class Room:
 	var table = null              # PokerTable
 	var peer_seat := {}           # peer id -> seat index
 	var seat_key := {}            # seat index -> account key (survives a disconnect mid-hand)
-	var timeouts := {}            # seat index -> consecutive timeouts
+	var timeouts := {}            # seat index -> consecutive timeouts (kept for old callers)
+	var away := {}                # seat index -> true while that player is disconnected
+	var out_since := {}           # seat index -> ms when they started sitting out
+	var idle_hands := {}          # seat index -> hands in a row with no input
+	var acted := {}               # seat index -> true if they acted themselves this hand
+	var timed_out := {}           # seat index -> true if the clock acted for them this hand
 	var deadline_ms := 0          # when the current player's turn expires (0 = none)
 	var next_hand_ms := 0         # when the next hand starts (0 = nothing scheduled)
 	var acting_seat := -1
 	var reported_hand := 0        # last hand_id whose result was sent
+	var private := false          # only joinable with its invite code
+	var code := ""
+	var chat_at := {}             # peer -> ms of their last chat message / emote
+	var start_stack := {}         # seat -> chips they had when this hand was dealt
 
 
 var net = null          # the Net node (set by main.gd)
@@ -42,6 +51,9 @@ var players := {}       # peer id -> {"name": String, "key": account key, "room"
 var online := {}        # account key -> peer id (one connection per account)
 var _auth_failures := {}   # peer id -> failed login attempts on this connection
 var _next_save_ms := 0
+## Seconds a player may sit out (by choice, disconnected, or out of chips)
+## before they are removed from the table. --sitout=SECONDS changes it.
+var sitout_seconds := 600
 
 
 func _ready() -> void:
@@ -63,9 +75,23 @@ func _process(_delta: float) -> void:
 		if room.next_hand_ms > 0 and now >= room.next_hand_ms:
 			room.next_hand_ms = 0
 			if room.table.start_hand():
+				room.start_stack.clear()
+				for si in range(room.table.num_seats):
+					var ss = room.table.seats[si]
+					if ss.in_hand:
+						room.start_stack[si] = ss.stack + ss.total_in     # before the blinds
 				_after_change(room)
 		elif room.deadline_ms > 0 and now >= room.deadline_ms:
 			_on_turn_timeout(room)
+	# sitting out too long: removed from the table (checked a few times a second)
+	if Engine.get_process_frames() % 15 == 0:
+		for room in rooms.values().duplicate():
+			_sync_sitout(room)
+			for seat in room.out_since.keys().duplicate():
+				if now - int(room.out_since[seat]) >= sitout_seconds * 1000:
+					var st = room.table.seats[seat]
+					if not (st.in_hand and room.table.phase != PokerTable.WAITING):
+						_kick(room, seat)
 
 
 # ------------------------------------------------------------------ connections
@@ -92,7 +118,7 @@ func _notification(what: int) -> void:
 
 ## Forget a logged-in connection. Chips on a table go back to the account:
 ## at once if they are between hands, or when the hand ends if they are in one.
-func _drop_player(peer: int) -> void:
+func _drop_player(peer: int, keep_seat: bool = true) -> void:
 	if not players.has(peer):
 		return
 	var key: String = players[peer]["key"]
@@ -103,14 +129,88 @@ func _drop_player(peer: int) -> void:
 	if room != null:
 		var seat: int = room.peer_seat[peer]
 		room.peer_seat.erase(peer)
-		var cash: int = room.table.stand(seat)   # folds them if they are in a hand
-		if cash >= 0:
-			store.cash_out(key, cash)
-			room.seat_key.erase(seat)
-			room.timeouts.erase(seat)
-		_after_change(room)
-		_close_if_empty(room)
+		if keep_seat:
+			# Lost connection: the seat and chips wait. They are sat out (and
+			# folded / checked when their turn comes) until they log back in,
+			# or removed after the sit-out time like anyone else.
+			room.away[seat] = true
+			room.table.seats[seat].sitting_out = true
+			print("seat %d at table %d kept for %s (disconnected)" % [seat, room.id, key])
+			_after_change(room)
+		else:
+			var cash: int = room.table.stand(seat)   # folds them if they are in a hand
+			if cash >= 0:
+				store.cash_out(key, cash)
+				_forget_seat(room, seat)
+			_after_change(room)
+			_close_if_empty(room)
 	store.save_if_dirty()
+
+
+## Back to your seat after a disconnect (called when the account logs in).
+func _rejoin(peer: int, key: String) -> bool:
+	for room in rooms.values():
+		for seat in room.seat_key.keys():
+			if room.seat_key[seat] != key or room.peer_seat.values().has(seat):
+				continue
+			var st = room.table.seats[seat]
+			if not st.occupied:
+				continue
+			st.player_id = peer
+			room.peer_seat[peer] = seat
+			room.away.erase(seat)
+			room.idle_hands[seat] = 0
+			players[peer]["room"] = room.id
+			if st.stack > 0:
+				st.sitting_out = false     # deal them back in from the next hand
+			print("%s is back in seat %d at table %d" % [key, seat, room.id])
+			net.rpc_joined.rpc_id(peer, room.id, seat)
+			_after_change(room)
+			return true
+	return false
+
+
+## Remove a player who sat out too long; their stack goes back to their wallet.
+func _kick(room, seat: int) -> void:
+	var key: String = str(room.seat_key.get(seat, ""))
+	var peer := 0
+	for p in room.peer_seat.keys():
+		if room.peer_seat[p] == seat:
+			peer = p
+	var cash: int = room.table.stand(seat)
+	if cash < 0:
+		return            # in a hand after all: try again later
+	if key != "":
+		store.cash_out(key, cash)
+	_forget_seat(room, seat)
+	print("seat %d at table %d removed after sitting out (%s)" % [seat, room.id, key])
+	if peer != 0 and players.has(peer):
+		room.peer_seat.erase(peer)
+		players[peer]["room"] = -1
+		net.rpc_left.rpc_id(peer, _bankroll(peer))
+		net.rpc_error.rpc_id(peer, "You sat out for %d minutes, so you were taken off the table. Your chips are back in your wallet." % int(sitout_seconds / 60.0))
+		_send_profile(peer)
+		_send_lobby(peer)
+	store.save_if_dirty()
+	_after_change(room)
+	_close_if_empty(room)
+
+
+func _forget_seat(room, seat: int) -> void:
+	for d in [room.seat_key, room.timeouts, room.away, room.out_since, room.idle_hands, room.acted, room.timed_out]:
+		d.erase(seat)
+
+
+## Keep the sit-out clocks in step with who is actually sitting out.
+func _sync_sitout(room) -> void:
+	var now: int = Time.get_ticks_msec()
+	for i in range(room.table.num_seats):
+		var st = room.table.seats[i]
+		if st.occupied and st.sitting_out:
+			if not room.out_since.has(i):
+				room.out_since[i] = now
+		else:
+			room.out_since.erase(i)
 
 
 # ------------------------------------------------------------------ accounts
@@ -182,6 +282,7 @@ func _log_in(peer: int, key: String, remember: bool, is_new: bool) -> void:
 	store.save_if_dirty()
 	net.rpc_auth_ok.rpc_id(peer, store.profile(key, _now()), token, is_new)
 	_send_lobby(peer)
+	_rejoin(peer, key)     # still had a seat (lost connection): straight back to it
 
 
 func on_logout(peer: int, token: String) -> void:
@@ -190,7 +291,13 @@ func on_logout(peer: int, token: String) -> void:
 	var key: String = players[peer]["key"]
 	if token != "":
 		store.revoke_token(key, token)
-	_drop_player(peer)
+	_drop_player(peer, false)
+
+
+func on_request_stats(peer: int) -> void:
+	if not players.has(peer):
+		return
+	net.rpc_stats.rpc_id(peer, store.stats(players[peer]["key"]))
 
 
 func on_claim_daily(peer: int) -> void:
@@ -293,6 +400,8 @@ func on_find_game(peer: int, seats: int, venue: int, stakes: int, buy_in: int) -
 	var room = null
 	var best := -1
 	for r in rooms.values():
+		if r.private:
+			continue            # private tables are only reached with their code
 		if r.table.num_seats != seats or r.stakes != stakes:
 			continue
 		if venue != GameOptions.ANY_VENUE and r.venue != venue:
@@ -305,15 +414,24 @@ func on_find_game(peer: int, seats: int, venue: int, stakes: int, buy_in: int) -
 		var v: int = venue if venue != GameOptions.ANY_VENUE else _rng.randi_range(0, GameOptions.VENUE_COUNT - 1)
 		room = _open_room(seats, v, stakes)
 
+	_seat_player(peer, room, buy_in)
+
+
+## Sit a logged-in player at a free seat of this room with this buy-in.
+func _seat_player(peer: int, room, buy_in: int) -> bool:
+	var p: Dictionary = players[peer]
 	var t = room.table
 	var free: Array = []
 	for i in range(t.num_seats):
 		if not t.seats[i].occupied:
 			free.append(i)
+	if free.is_empty():
+		_error(peer, "That table is full")
+		return false
 	var seat: int = free[_rng.randi_range(0, free.size() - 1)]
 	if not store.to_table(p["key"], buy_in):
 		_error(peer, "Not enough chips (you have %d)" % _bankroll(peer))
-		return
+		return false
 	t.sit(seat, peer, p["name"], buy_in)
 	p["room"] = room.id
 	room.peer_seat[peer] = seat
@@ -321,6 +439,108 @@ func on_find_game(peer: int, seats: int, venue: int, stakes: int, buy_in: int) -
 	room.timeouts[seat] = 0
 	net.rpc_joined.rpc_id(peer, room.id, seat)
 	_after_change(room)
+	return true
+
+
+# ------------------------------------------------------------------ private tables
+
+func on_create_private(peer: int, seats: int, venue: int, stakes: int, buy_in: int) -> void:
+	if not players.has(peer):
+		_error(peer, "Log in first")
+		return
+	if players[peer]["room"] != -1:
+		_error(peer, "You are already seated at a table")
+		return
+	if not GameOptions.valid_size(seats) or not GameOptions.valid_venue(venue) or not GameOptions.valid_stakes(stakes):
+		_error(peer, "No such kind of table")
+		return
+	var cfg: Dictionary = GameOptions.STAKES[stakes]
+	if buy_in < int(cfg["min_buy"]) or buy_in > int(cfg["max_buy"]) or buy_in > _bankroll(peer):
+		_error(peer, "Buy-in must be between %d and %d, and no more than you have" % [int(cfg["min_buy"]), int(cfg["max_buy"])])
+		return
+	var v: int = venue if venue != GameOptions.ANY_VENUE else _rng.randi_range(0, GameOptions.VENUE_COUNT - 1)
+	var room = _open_room(seats, v, stakes)
+	room.private = true
+	room.code = _new_code()
+	room.title += "  ·  private"
+	print("private table %d, code %s" % [room.id, room.code])
+	if not _seat_player(peer, room, buy_in):
+		rooms.erase(room.id)
+
+
+func on_join_code(peer: int, code: String, buy_in: int) -> void:
+	if not players.has(peer):
+		_error(peer, "Log in first")
+		return
+	if players[peer]["room"] != -1:
+		_error(peer, "You are already seated at a table")
+		return
+	var want: String = code.strip_edges().to_upper().replace(" ", "")
+	var room = null
+	for r in rooms.values():
+		if r.private and r.code == want:
+			room = r
+	if room == null:
+		_error(peer, "No table with code %s. Check the code, or the table may have closed." % want)
+		return
+	var t = room.table
+	if buy_in <= 0:
+		buy_in = clampi(int(t.max_buy_in / 2.0), t.min_buy_in, t.max_buy_in)
+		buy_in = mini(buy_in, _bankroll(peer))
+	if buy_in < t.min_buy_in:
+		_error(peer, "This table needs at least %d chips to sit" % t.min_buy_in)
+		return
+	if not t.valid_buy_in(buy_in):
+		_error(peer, "Buy-in must be between %d and %d" % [t.min_buy_in, t.max_buy_in])
+		return
+	_seat_player(peer, room, buy_in)
+
+
+func _new_code() -> String:
+	while true:
+		var c := ""
+		for _i in range(GameOptions.CODE_LENGTH):
+			c += GameOptions.CODE_LETTERS[_rng.randi_range(0, GameOptions.CODE_LETTERS.length() - 1)]
+		var taken := false
+		for r in rooms.values():
+			if r.code == c:
+				taken = true
+		if not taken:
+			return c
+	return ""
+
+
+# ------------------------------------------------------------------ chat & emotes
+
+## Rate limit: one message or emote per second per player.
+func _may_talk(peer: int, room) -> bool:
+	var now: int = Time.get_ticks_msec()
+	if now - int(room.chat_at.get(peer, -100000)) < 1000:
+		return false
+	room.chat_at[peer] = now
+	return true
+
+
+func on_chat(peer: int, text: String) -> void:
+	var room = _room_of(peer)
+	if room == null or not _may_talk(peer, room):
+		return
+	var clean: String = text.replace("\n", " ").replace("\r", " ").replace("\t", " ").strip_edges()
+	clean = clean.left(GameOptions.CHAT_MAX)
+	if clean == "":
+		return
+	var seat: int = room.peer_seat[peer]
+	for p in room.peer_seat.keys():
+		net.rpc_chat_msg.rpc_id(p, seat, players[peer]["name"], clean)
+
+
+func on_emote(peer: int, index: int) -> void:
+	var room = _room_of(peer)
+	if room == null or index < 0 or index >= GameOptions.EMOTES.size() or not _may_talk(peer, room):
+		return
+	var seat: int = room.peer_seat[peer]
+	for p in room.peer_seat.keys():
+		net.rpc_emote_msg.rpc_id(p, seat, index)
 
 
 func _open_room(seats: int, venue: int, stakes: int):
@@ -364,8 +584,7 @@ func on_leave(peer: int) -> void:
 		store.cash_out(players[peer]["key"], cash)
 		players[peer]["room"] = -1
 		room.peer_seat.erase(peer)
-		room.seat_key.erase(seat)
-		room.timeouts.erase(seat)
+		_forget_seat(room, seat)
 		net.rpc_left.rpc_id(peer, _bankroll(peer))
 		_send_profile(peer)
 		_send_lobby(peer)
@@ -385,6 +604,8 @@ func on_action(peer: int, action: String, amount: int) -> void:
 		_error(peer, res["error"])
 		return
 	room.timeouts[seat] = 0
+	room.acted[seat] = true
+	room.idle_hands[seat] = 0
 	_after_change(room)
 
 
@@ -429,6 +650,7 @@ func on_sit_in(peer: int) -> void:
 	var seat: int = room.peer_seat[peer]
 	if room.table.sit_in(seat):
 		room.timeouts[seat] = 0
+		room.idle_hands[seat] = 0
 		_after_change(room)
 	else:
 		_error(peer, "You have no chips: rebuy first")
@@ -452,6 +674,12 @@ func _after_change(room) -> void:
 			var delay: int = NEXT_HAND_DELAY_MS if t.hand_id > 0 else FIRST_HAND_DELAY_MS
 			room.next_hand_ms = Time.get_ticks_msec() + delay
 	else:
+		# a disconnected player's turn: check if free, otherwise fold, at once
+		if room.away.has(t.to_act):
+			var s_away = t.seats[t.to_act]
+			t.act(t.to_act, "check" if t.current_bet <= s_away.bet else "fold")
+			_after_change(room)
+			return
 		if t.to_act != room.acting_seat:
 			room.acting_seat = t.to_act
 			room.deadline_ms = Time.get_ticks_msec() + TURN_SECONDS * 1000
@@ -463,15 +691,59 @@ func _finish_hand(room) -> void:
 	var recipients: Array = room.peer_seat.keys()
 	var left_peers: Array = []
 
+	# No input for IDLE_HANDS hands in a row (the clock acted for them, they
+	# never did): sit them out, which starts their sit-out timer.
+	for seat in room.seat_key.keys():
+		var sst = t.seats[seat]
+		if not sst.occupied or not sst.in_hand or room.away.has(seat):
+			continue
+		if room.timed_out.get(seat, false) and not room.acted.get(seat, false):
+			room.idle_hands[seat] = int(room.idle_hands.get(seat, 0)) + 1
+			if int(room.idle_hands[seat]) >= IDLE_HANDS:
+				sst.sitting_out = true
+				room.idle_hands[seat] = 0
+		elif room.acted.get(seat, false):
+			room.idle_hands[seat] = 0
+	room.acted.clear()
+	room.timed_out.clear()
+
+	# Each player's own record of this hand (Stats screen: recent hands).
+	var res: Dictionary = t.result
+	var won_by := {}
+	for pot in res["pots"]:
+		var ws: Array = pot["winners"]
+		for w in ws:
+			won_by[w] = int(won_by.get(w, 0)) + int(int(pot["amount"]) / ws.size())
+	var cashed := {}
+	for c in res["cashouts"]:
+		cashed[int(c["seat"])] = int(c["amount"])
+	for seat in room.start_stack.keys():
+		if not room.seat_key.has(seat):
+			continue
+		var hs = t.seats[seat]
+		var after: int = cashed.get(seat, hs.stack)
+		var hand_name: String = str(res["hands"].get(seat, ""))
+		var how := "showdown" if hand_name != "" else ""
+		if won_by.has(seat) and bool(res["uncontested"]):
+			how = "everyone folded"
+		elif hs.folded:
+			how = "folded"
+		store.record_hand(room.seat_key[seat], {
+			"time": _now(), "table": room.title, "hole": hs.hole.duplicate(),
+			"board": (res["board"] as Array).duplicate() if not hs.folded else [],
+			"net": after - int(room.start_stack[seat]), "won": int(won_by.get(seat, 0)),
+			"hand": hand_name, "how": how,
+		})
+	room.start_stack.clear()
+
 	# Players who stood up (or disconnected) during the hand get their chips now.
 	# The account is found by seat, so it works even if the connection is gone.
 	for c in t.result["cashouts"]:
 		var seat: int = c["seat"]
 		var peer: int = c["player_id"]
-		room.timeouts.erase(seat)
 		if room.seat_key.has(seat):
 			store.cash_out(room.seat_key[seat], c["amount"])
-			room.seat_key.erase(seat)
+		_forget_seat(room, seat)
 		if players.has(peer) and room.peer_seat.get(peer, -1) == seat:
 			players[peer]["room"] = -1
 			room.peer_seat.erase(peer)
@@ -516,10 +788,8 @@ func _on_turn_timeout(room) -> void:
 	var action := "fold"
 	if t.current_bet <= t.seats[seat].bet:
 		action = "check"
-	var count: int = room.timeouts.get(seat, 0) + 1
-	room.timeouts[seat] = count
-	if count >= MAX_TIMEOUTS:
-		t.seats[seat].sitting_out = true   # takes effect from the next hand
+	room.timeouts[seat] = room.timeouts.get(seat, 0) + 1
+	room.timed_out[seat] = true      # counted at the end of the hand (IDLE_HANDS)
 	t.act(seat, action)
 	_after_change(room)
 
@@ -557,6 +827,14 @@ func _send_state(room) -> void:
 	base["room_id"] = room.id
 	base["title"] = room.title
 	base["venue"] = room.venue
+	base["code"] = room.code if room.private else ""
+	_sync_sitout(room)
+	var now_ms: int = Time.get_ticks_msec()
+	for sv in base["seats"]:
+		var i: int = sv["i"]
+		sv["away"] = room.away.has(i)
+		if room.out_since.has(i):
+			sv["sitout_left"] = maxf(0.0, sitout_seconds - (now_ms - int(room.out_since[i])) / 1000.0)
 	# what each seated player looks like (body, hair, clothes)
 	for sv in base["seats"]:
 		if room.seat_key.has(sv["i"]):

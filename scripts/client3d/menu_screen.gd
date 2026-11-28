@@ -10,6 +10,9 @@ extends CanvasLayer
 signal login_submitted(player_name: String, password: String, remember: bool)
 signal register_submitted(player_name: String, password: String, remember: bool)
 signal find_game_requested(seats: int, venue: int, stakes: int, buy_in: int)
+signal private_create_requested(seats: int, venue: int, stakes: int, buy_in: int)
+signal join_code_requested(code: String)
+signal stats_requested
 signal look_chosen(look: Dictionary)
 signal buy_requested(id: String, color: int)
 signal equip_requested(slot: String, id: String, color: int)
@@ -21,6 +24,7 @@ const GameOptions = preload("res://scripts/shared/game_options.gd")
 const Venues = preload("res://scripts/client3d/venues.gd")
 const WardrobePanel = preload("res://scripts/client3d/wardrobe_panel.gd")
 const SoundSettings = preload("res://scripts/client3d/sound_settings.gd")
+const Card2D = preload("res://scripts/client3d/card_2d.gd")
 
 const GOLD := Color(1.0, 0.84, 0.35)
 const SOFT := Color(0.75, 0.8, 0.9)
@@ -65,6 +69,14 @@ var _messages: Array = []
 var _choice_seats := 6
 var _choice_venue := GameOptions.ANY_VENUE
 var _choice_stakes := 1
+var _private := false            # creating a private table instead of matchmaking
+var _return_page := "buyin"      # where a refused request sends you back to
+var _code_edit: LineEdit
+var _friends_msg: Label
+var _stats_data: Dictionary = {}
+var _stats_tab := "me"
+var _stats_body: VBoxContainer
+var _stats_tabs: Dictionary = {}
 var _stake_buttons: Array = []
 var _buyin_slider: HSlider
 var _buyin_label: Label
@@ -118,6 +130,8 @@ func _ready() -> void:
 	_build_buyin(_new_page(col, "buyin"))
 	_build_wardrobe(_new_page(col, "wardrobe"))
 	_build_settings(_new_page(col, "settings"))
+	_build_friends(_new_page(col, "friends"))
+	_build_stats(_new_page(col, "stats"))
 	show_status("")
 
 
@@ -289,8 +303,16 @@ func _build_lobby(page: VBoxContainer) -> void:
 	_play = _button("Play", 58)
 	_play.add_theme_font_size_override("font_size", 24)
 	_primary(_play)
-	_play.pressed.connect(func(): _show("size"))
+	_play.pressed.connect(func():
+		_private = false
+		_show("size"))
 	page.add_child(_play)
+	var friends := _button("Play with friends")
+	friends.pressed.connect(func(): _show("friends"))
+	page.add_child(friends)
+	var stats_btn := _button("Stats & leaderboard")
+	stats_btn.pressed.connect(func(): _show("stats"))
+	page.add_child(stats_btn)
 
 	var wardrobe := _button("Wardrobe")
 	wardrobe.pressed.connect(func():
@@ -321,6 +343,199 @@ func _build_wardrobe(page: VBoxContainer) -> void:
 	_wardrobe.buy_requested.connect(func(id: String, color: int): buy_requested.emit(id, color))
 	_wardrobe.equip_requested.connect(func(slot: String, id: String, color: int): equip_requested.emit(slot, id, color))
 	_wardrobe.closed.connect(func(): show_lobby())
+
+
+func _build_friends(page: VBoxContainer) -> void:
+	page.add_child(_label("Play with friends", 22, Color(1, 1, 1), true))
+	page.add_child(_label("Make a private table and send your friends its code. Only people with the code can join.", 15, SOFT, true))
+	var create := _button("Create a private table", 52)
+	_primary(create)
+	create.pressed.connect(func():
+		_private = true
+		_show("size"))
+	page.add_child(create)
+	page.add_child(_label("Got a code from a friend?", 16, Color(1, 1, 1), true))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	page.add_child(row)
+	_code_edit = _edit("Invite code, e.g. K7PQ2M")
+	_code_edit.max_length = 8
+	_code_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_code_edit.text_changed.connect(func(t: String):
+		var caret: int = _code_edit.caret_column
+		_code_edit.text = t.to_upper()
+		_code_edit.caret_column = caret)
+	_code_edit.text_submitted.connect(func(_t: String): _join_code())
+	row.add_child(_code_edit)
+	var join := _button("Join", 46)
+	join.custom_minimum_size.x = 100
+	join.pressed.connect(_join_code)
+	row.add_child(join)
+	page.add_child(_label("You sit down with half the table's maximum buy-in.", 14, SOFT, true))
+	_friends_msg = _label("", 15, RED, true)
+	page.add_child(_friends_msg)
+	_back(page, "lobby")
+
+
+func _build_stats(page: VBoxContainer) -> void:
+	var tabs := HBoxContainer.new()
+	tabs.add_theme_constant_override("separation", 6)
+	page.add_child(tabs)
+	for t in [["me", "My stats"], ["hands", "Recent hands"], ["board", "Leaderboard"]]:
+		var id: String = t[0]
+		var b := _button(str(t[1]), 38)
+		b.toggle_mode = true
+		b.add_theme_font_size_override("font_size", 15)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		b.pressed.connect(func():
+			_stats_tab = id
+			_fill_stats())
+		tabs.add_child(b)
+		_stats_tabs[id] = b
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(560, 360)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	page.add_child(scroll)
+	_stats_body = VBoxContainer.new()
+	_stats_body.add_theme_constant_override("separation", 8)
+	_stats_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(_stats_body)
+	_back(page, "lobby")
+
+
+## Called by the driver when the server's numbers arrive.
+func set_stats(stats: Dictionary) -> void:
+	_stats_data = stats
+	if _page == "stats":
+		_fill_stats()
+
+
+func _fill_stats() -> void:
+	for id in _stats_tabs.keys():
+		(_stats_tabs[id] as Button).button_pressed = id == _stats_tab
+	for c in _stats_body.get_children():
+		c.queue_free()
+	if _stats_data.is_empty():
+		_stats_body.add_child(_label("Loading ...", 16, SOFT, true))
+		return
+	match _stats_tab:
+		"me":
+			var played: int = int(_stats_data["hands_played"])
+			var won: int = int(_stats_data["hands_won"])
+			var rate: String = ("%d%%" % int(roundf(100.0 * won / played))) if played > 0 else "-"
+			var net: int = int(_stats_data["net"])
+			var lb: Dictionary = _stats_data["leaderboard"]
+			_stat_row("Hands played", commas(played))
+			_stat_row("Hands won", "%s  (%s)" % [commas(won), rate])
+			_stat_row("Net result at tables", ("+" if net > 0 else "") + commas(net) + " chips", GREEN if net > 0 else (RED if net < 0 else Color(1, 1, 1)))
+			_stat_row("Biggest pot won", commas(int(_stats_data["biggest_pot"])) + " chips", GOLD)
+			_stat_row("Best hand ever", str(_stats_data["best_hand"]) if str(_stats_data["best_hand"]) != "" else "-")
+			_stat_row("Rank by chips", "#%d of %d" % [int(lb["my_chips_rank"]), int(lb["players"])])
+			_stat_row("Rank by level", "#%d of %d" % [int(lb["my_level_rank"]), int(lb["players"])])
+		"hands":
+			var hist: Array = _stats_data["history"]
+			if hist.is_empty():
+				_stats_body.add_child(_label("No hands yet. Your last 20 hands show up here.", 16, SOFT, true))
+			for e in hist:
+				_hand_row(e)
+		"board":
+			var lb2: Dictionary = _stats_data["leaderboard"]
+			_stats_body.add_child(_label("Most chips", 18, GOLD))
+			var i := 1
+			for r in lb2["chips"]:
+				_rank_row(i, str(r["name"]), commas(int(r["chips"])) + " chips", bool(r["me"]))
+				i += 1
+			_stats_body.add_child(_label("Highest level", 18, GOLD))
+			i = 1
+			for r in lb2["level"]:
+				_rank_row(i, str(r["name"]), "Level %d" % int(r["level"]), bool(r["me"]))
+				i += 1
+
+
+func _stat_row(name_text: String, value: String, color: Color = Color(1, 1, 1)) -> void:
+	var row := HBoxContainer.new()
+	_stats_body.add_child(row)
+	var l := _label(name_text, 17, SOFT)
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	l.autowrap_mode = TextServer.AUTOWRAP_OFF
+	row.add_child(l)
+	var v := _label(value, 18, color)
+	v.autowrap_mode = TextServer.AUTOWRAP_OFF
+	row.add_child(v)
+
+
+func _rank_row(rank: int, who: String, value: String, me: bool) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	_stats_body.add_child(row)
+	var col: Color = GOLD if me else Color(1, 1, 1)
+	var r := _label("%d." % rank, 16, SOFT)
+	r.autowrap_mode = TextServer.AUTOWRAP_OFF
+	r.custom_minimum_size.x = 34
+	row.add_child(r)
+	var n := _label(who + ("  (you)" if me else ""), 16, col)
+	n.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	n.autowrap_mode = TextServer.AUTOWRAP_OFF
+	row.add_child(n)
+	var v := _label(value, 16, col)
+	v.autowrap_mode = TextServer.AUTOWRAP_OFF
+	row.add_child(v)
+
+
+## One recent hand: your two cards, the board, what you made, chips won or lost.
+func _hand_row(e: Dictionary) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
+	_stats_body.add_child(row)
+	for c in e["hole"]:
+		var card = Card2D.new(30.0)
+		card.set_value(int(c))
+		row.add_child(card)
+	var gap := Control.new()
+	gap.custom_minimum_size = Vector2(10, 0)
+	row.add_child(gap)
+	var board: Array = e["board"]
+	for k in range(5):
+		var card2 = Card2D.new(24.0)
+		if k < board.size():
+			card2.set_value(int(board[k]))
+		else:
+			card2.modulate = Color(1, 1, 1, 0.12)
+		card2.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		row.add_child(card2)
+	var info := VBoxContainer.new()
+	info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	info.add_theme_constant_override("separation", 0)
+	row.add_child(info)
+	var what: String = str(e["hand"])
+	match str(e["how"]):
+		"folded":
+			what = "Folded"
+		"everyone folded":
+			what = "Won, everyone folded"
+	var l := _label("  " + (what if what != "" else "-"), 15, Color(1, 1, 1))
+	l.autowrap_mode = TextServer.AUTOWRAP_OFF
+	info.add_child(l)
+	var sub := _label("  " + str(e["table"]), 12, SOFT)
+	sub.autowrap_mode = TextServer.AUTOWRAP_OFF
+	info.add_child(sub)
+	var net: int = int(e["net"])
+	var nl := _label(("+" if net > 0 else "") + commas(net), 17, GREEN if net > 0 else (RED if net < 0 else SOFT))
+	nl.custom_minimum_size.x = 80
+	nl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	nl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(nl)
+
+
+func _join_code() -> void:
+	var code: String = _code_edit.text.strip_edges().to_upper()
+	if code.length() < 4:
+		_friends_msg.text = "Type the code your friend sent you"
+		return
+	_friends_msg.text = ""
+	_return_page = "friends"
+	show_status("Joining table %s ..." % code)
+	join_code_requested.emit(code)
 
 
 func _build_settings(page: VBoxContainer) -> void:
@@ -410,6 +625,9 @@ func _show(page_name: String) -> void:
 		_enter_buyin()
 	if page_name == "settings" and _settings != null:
 		_settings.refresh()
+	if page_name == "stats":
+		stats_requested.emit()        # fresh numbers every time
+		_fill_stats()
 
 
 ## A plain message ("Connecting ..."), optionally with a "Try again" button.
@@ -509,8 +727,10 @@ func set_message(text: String, good: bool = true) -> void:
 	if not good and _page == "wardrobe":
 		_wardrobe.show_error(text)
 	if not good and _page == "status":
-		_show("buyin")   # a refused "find a game": back to the choices
+		_show(_return_page)   # a refused request: back to where you were
 	_buyin_msg.text = "" if good else text
+	if _friends_msg != null:
+		_friends_msg.text = "" if good else text
 
 
 func close() -> void:
@@ -551,6 +771,7 @@ func _enter_buyin() -> void:
 		_find_btn.disabled = true
 		return
 	_find_btn.disabled = false
+	_find_btn.text = "Create private table" if _private else "Find a game"
 	_buyin_slider.editable = true
 	_pick_stakes(affordable)
 
@@ -576,8 +797,13 @@ func _refresh_buyin_text() -> void:
 
 func _on_find() -> void:
 	var amount: int = int(_buyin_slider.value)
-	show_status("Finding a table ...")
-	find_game_requested.emit(_choice_seats, _choice_venue, _choice_stakes, amount)
+	_return_page = "buyin"
+	if _private:
+		show_status("Opening your private table ...")
+		private_create_requested.emit(_choice_seats, _choice_venue, _choice_stakes, amount)
+	else:
+		show_status("Finding a table ...")
+		find_game_requested.emit(_choice_seats, _choice_venue, _choice_stakes, amount)
 
 
 # ====================================================================== helpers

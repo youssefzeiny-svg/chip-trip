@@ -11,6 +11,8 @@ signal leave_requested
 signal rebuy_requested(amount: int)
 signal sit_in_requested
 signal sit_out_requested
+signal chat_requested(text: String)
+signal emote_requested(index: int)
 signal reload_requested     # demo only: refill an empty wallet
 
 const Venues = preload("res://scripts/client3d/venues.gd")
@@ -24,6 +26,7 @@ const Avatar = preload("res://scripts/client3d/avatar.gd")
 const Wardrobe = preload("res://scripts/shared/wardrobe.gd")
 const FeltShader = preload("res://scripts/client3d/felt.gdshader")
 const Audio = preload("res://scripts/client3d/audio.gd")
+const GameOptions = preload("res://scripts/shared/game_options.gd")
 
 const PHASE_WAITING := 0
 
@@ -97,6 +100,8 @@ func _ready() -> void:
 	_ui.rebuy_pressed.connect(func(amt: int): rebuy_requested.emit(amt))
 	_ui.sit_in_pressed.connect(func(): sit_in_requested.emit())
 	_ui.sit_out_pressed.connect(func(): sit_out_requested.emit())
+	_ui.chat_sent.connect(func(t: String): chat_requested.emit(t))
+	_ui.emote_sent.connect(func(i: int): emote_requested.emit(i))
 	_ui.reload_pressed.connect(func(): reload_requested.emit())
 	_ui.venue_selected.connect(set_venue)
 	_ui.view_selected.connect(func(i: int): _rig.set_preset(i))
@@ -125,6 +130,18 @@ func _update_overlay() -> void:
 		var d: Dictionary = _seats[i]
 		if d["ring"].visible:
 			d["ring_mat"].emission_energy_multiplier = 1.6 + 0.9 * sin(_time * 6.0)
+		var stop: Sprite3D = d["stop"]
+		if stop.visible:
+			# hologram: a gentle bob, a slow pulse and a flicker now and then
+			stop.position.y = 1.62 + sin(_time * 2.0 + float(i)) * 0.03
+			var flick: float = 0.65 if fmod(_time * 1.7 + float(i), 5.0) < 0.06 else 1.0
+			stop.modulate.a = (0.68 + 0.14 * sin(_time * 3.0 + float(i))) * flick
+			if Engine.get_process_frames() % 20 == 0:
+				var txt := "AWAY" if d.get("away", false) else "SITTING OUT"
+				if int(d["sitout_deadline"]) > 0:
+					var left: int = maxi(0, int(ceil(float(int(d["sitout_deadline"]) - Time.get_ticks_msec()) / 1000.0)))
+					txt += "  %d:%02d" % [left / 60, left % 60]
+				_overlay.set_action_text(i, txt)
 		var hp: Array = _project(d["head"])
 		_overlay.place_plate(i, hp[0], hp[1] and i != _you)
 		_overlay.set_timer(i, frac if i == acting else -1.0)
@@ -182,6 +199,26 @@ func set_ingame(on: bool) -> void:
 	_ui.menu_enabled = on
 	if not on:
 		_ui.close_menu()
+
+
+## Someone at the table said something: a bubble over them and a log line.
+func show_chat(seat: int, who: String, text: String) -> void:
+	if seat != _you:
+		_overlay.show_bubble(seat, text, false)
+	_ui.add_chat_line(who, text, seat == _you)
+	Audio.sfx("hover", 8.0)
+
+
+func show_emote(seat: int, index: int) -> void:
+	var text: String = str(GameOptions.EMOTES[clampi(index, 0, GameOptions.EMOTES.size() - 1)])
+	var who := ""
+	for sv in _state.get("seats", []):
+		if int(sv["i"]) == seat:
+			who = str(sv["name"])
+	if seat != _you:
+		_overlay.show_bubble(seat, text, true)
+	_ui.add_chat_line(who, text, seat == _you, true)
+	Audio.sfx("hover", 8.0)
 
 
 func show_message(text: String) -> void:
@@ -310,17 +347,29 @@ func _hand_text(hole: Array, board: Array) -> String:
 # ====================================================================== quality
 
 func set_quality(level: int) -> void:
-	_quality = clampi(level, 0, 2)
+	_quality = clampi(level, 0, 3)     # 0 Low, 1 Medium, 2 High, 3 Ultra
 	_ui.select_quality(_quality)
 	var vp: Viewport = get_viewport()
 	vp.scaling_3d_scale = 0.75 if _quality == 0 else 1.0
 	# MSAA was the single most expensive setting; screen-space smoothing does
 	# nearly as well for a fraction of the cost
-	vp.msaa_3d = Viewport.MSAA_DISABLED
-	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_SMAA if _quality == 2 else (
+	vp.msaa_3d = Viewport.MSAA_2X if _quality == 3 else Viewport.MSAA_DISABLED
+	vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_SMAA if _quality >= 2 else (
 			Viewport.SCREEN_SPACE_AA_FXAA if _quality == 1 else Viewport.SCREEN_SPACE_AA_DISABLED)
 	# ambient occlusion (soft contact shadows): half resolution, cheap preset
-	RenderingServer.environment_set_ssao_quality(RenderingServer.ENV_SSAO_QUALITY_VERY_LOW, true, 0.5, 2, 50.0, 300.0)
+	# Ultra: full-resolution, higher quality shading effects; High: the cheap versions
+	var ultra: bool = _quality == 3
+	RenderingServer.environment_set_ssao_quality(
+			RenderingServer.ENV_SSAO_QUALITY_MEDIUM if ultra else RenderingServer.ENV_SSAO_QUALITY_VERY_LOW,
+			not ultra, 0.5, 2, 50.0, 300.0)
+	# bounce light at half resolution, updated over a few frames: same look, much cheaper
+	RenderingServer.gi_set_use_half_resolution(not ultra)
+	RenderingServer.environment_set_ssil_quality(
+			RenderingServer.ENV_SSIL_QUALITY_MEDIUM if ultra else RenderingServer.ENV_SSIL_QUALITY_LOW,
+			not ultra, 0.5, 2, 50.0, 300.0)
+	RenderingServer.environment_set_sdfgi_frames_to_converge(RenderingServer.ENV_SDFGI_CONVERGE_IN_5_FRAMES)
+	RenderingServer.environment_set_sdfgi_frames_to_update_light(RenderingServer.ENV_SDFGI_UPDATE_LIGHT_IN_8_FRAMES)
+	RenderingServer.environment_set_volumetric_fog_volume_size(96 if ultra else 64, 48 if ultra else 32)
 	_apply_quality_to_scene()
 
 
@@ -336,8 +385,18 @@ func _apply_quality_to_scene() -> void:
 			if env != null:
 				env.glow_enabled = rich
 				env.fog_enabled = rich and env.fog_density > 0.0
-				env.ssao_enabled = _quality == 2      # soft contact shadows: High only
+				env.ssao_enabled = _quality >= 2      # soft contact shadows: High and Ultra
 				env.ssr_enabled = false
+				# High: light really bounces (walls light the room, the felt
+				# tints nearby faces), plus haze in the lamp beams where wanted
+				# SDFGI (full bounce light) hangs the GPU on Apple M1 / Metal: never use it
+				env.sdfgi_enabled = false
+				env.sdfgi_use_occlusion = true
+				env.sdfgi_cascades = 2
+				env.sdfgi_min_cell_size = 0.15
+				env.sdfgi_energy = 0.9
+				env.ssil_enabled = _quality >= 2      # cheap screen-space bounce light
+				env.volumetric_fog_enabled = _quality >= 2 and bool(env.get_meta("volumetric", false))
 		elif c is DirectionalLight3D:
 			var sun: DirectionalLight3D = c
 			sun.shadow_enabled = rich
@@ -345,7 +404,11 @@ func _apply_quality_to_scene() -> void:
 			sun.directional_shadow_max_distance = 18.0
 			sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 		elif c.has_method("set_density"):
-			c.set_density(_quality)   # fewer background people on Low
+			c.set_density(mini(_quality, 2))   # fewer background people on Low
+	# the few lamps marked for it cast shadows on High
+	for l in _venue_root.find_children("*", "Light3D", true, false):
+		if l.has_meta("hq_shadow"):
+			(l as Light3D).shadow_enabled = _quality >= 2
 
 
 # ====================================================================== layout helpers
@@ -529,8 +592,8 @@ func _build_seats() -> void:
 
 		# chair (stand-in primitives, or your own model)
 		if chair_path != "" and ResourceLoader.exists(chair_path):
-			var cscene: PackedScene = load(chair_path)
-			root.add_child(cscene.instantiate())
+			var model_name: String = chair_path.get_file().get_basename().trim_suffix("_1k")
+			Venues.model(root, model_name, Vector3.ZERO, 180.0, 0.98)   # models face +Z; the table is at -Z
 		else:
 			Venues.box(root, Vector3(0, 0.46, 0), Vector3(0.55, 0.08, 0.55), chair_mat)
 			Venues.box(root, Vector3(0, 0.80, 0.29), Vector3(0.55, 0.62, 0.07), chair_mat)
@@ -564,7 +627,21 @@ func _build_seats() -> void:
 		bet.show_label = false
 		bet.set_amount(0)
 
+		# a hovering stop sign, shown while this player sits out
+		var stop := Sprite3D.new()
+		stop.texture = Overlay.stop_texture()
+		stop.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		stop.pixel_size = 0.0017
+		stop.shaded = false
+		stop.transparent = true
+		stop.modulate = Color(1, 1, 1, 0.82)
+		stop.no_depth_test = false
+		stop.position = Vector3(0.0, 1.62, 0.0)
+		stop.visible = false
+		root.add_child(stop)
+
 		_seats.append({
+			"stop": stop, "sitout_deadline": 0,
 			"root": root, "avatar": avatar, "look_key": "",
 			"head": pos + Vector3(0.0, 2.0, 0.0),
 			"ring": ring, "ring_mat": ring_mat,
@@ -612,6 +689,12 @@ func _update_seats(state: Dictionary) -> void:
 				d["avatar"].set_look(look, outfit)
 				d["avatar"].position.y = d["avatar"].seated_offset(0.50)
 			d["avatar"].set_dim(1.0 if folded else 0.0)
+		var out: bool = occupied and bool(sv["sitting_out"])
+		d["stop"].visible = out and i != _you
+		d["sitout_deadline"] = 0
+		if out and sv.has("sitout_left"):
+			d["sitout_deadline"] = Time.get_ticks_msec() + int(float(sv["sitout_left"]) * 1000.0)
+		d["away"] = bool(sv.get("away", false))
 		_overlay.update_plate(i, {
 			"occupied": occupied,
 			"name": str(sv["name"]),

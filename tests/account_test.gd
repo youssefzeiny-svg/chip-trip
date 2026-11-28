@@ -29,6 +29,7 @@ func _init() -> void:
 	test_daily()
 	test_xp()
 	test_wardrobe()
+	test_stats()
 	_cleanup()
 	if failures == 0:
 		print("ALL TESTS PASSED")
@@ -170,3 +171,25 @@ func test_wardrobe() -> void:
 	check(p["look"]["body"] == "f" and p["unlocked"].has("tee") and p["equipped"]["top"]["id"] == "tee"
 			and typeof(p["equipped"]["top"]["color"]) == TYPE_INT, "look, wardrobe and outfit survive a reload")
 	check(s2.equip("faye", "top", "", 0)["ok"] and not s2.accounts["faye"]["equipped"].has("top"), "taking a top off works")
+
+
+func test_stats() -> void:
+	var s = AccountStore.new(PATH)
+	var now := 1000 * DAY
+	s.register("Gus", "password1", now)
+	s.register("Hal", "password1", now)
+	s.record_hand("gus", {"time": now, "table": "T", "hole": [12, 25], "board": [1, 2, 3, 4, 5], "net": 300, "won": 450, "hand": "Two Pair", "how": "showdown"})
+	s.record_hand("gus", {"time": now, "table": "T", "hole": [0, 1], "board": [], "net": -20, "won": 0, "hand": "", "how": "folded"})
+	var st: Dictionary = s.stats("gus")
+	check(st["net"] == 280 and st["biggest_pot"] == 450 and st["best_hand"] == "Two Pair", "stats add up across hands")
+	check(st["history"].size() == 2 and st["history"][0]["how"] == "folded", "recent hands, newest first")
+	for i in range(30):
+		s.record_hand("gus", {"time": now, "table": "T", "hole": [], "board": [], "net": 1, "won": 0, "hand": "", "how": "folded"})
+	check(s.stats("gus")["history"].size() == 20, "only the last 20 hands are kept")
+	s.accounts["hal"]["chips"] = 99999
+	var lb: Dictionary = s.stats("gus")["leaderboard"]
+	check(lb["chips"][0]["name"] == "Hal" and lb["my_chips_rank"] == 2, "leaderboard ranks by chips")
+	s.save_file()
+	var s2 = AccountStore.new(PATH)
+	s2.load_file()
+	check(s2.stats("gus")["best_hand"] == "Two Pair" and s2.stats("gus")["history"].size() == 20, "stats survive a reload")

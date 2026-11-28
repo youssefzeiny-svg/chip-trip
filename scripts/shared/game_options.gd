@@ -15,6 +15,14 @@ const STAKES := [
 ]
 
 
+## Quick reactions at the table (sent by number, shown as a bubble).
+const EMOTES := ["Nice hand!", "GG", "Good luck", "Wow!", "Haha", "Ouch", "Hurry up", "Thanks"]
+const CHAT_MAX := 120          # characters per chat message
+## Invite codes: no 0/O or 1/I/L, so they are easy to read out loud.
+const CODE_LETTERS := "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+const CODE_LENGTH := 6
+
+
 static func valid_size(seats: int) -> bool:
 	return SIZES.has(seats)
 

@@ -23,6 +23,9 @@ signal auth_failed(message)
 signal profile_received(profile)           # fresh account numbers (chips, level, XP ...)
 signal daily_claimed(amount, streak)
 signal level_up(level)
+signal chat_received(seat, player_name, text)
+signal stats_received(stats)                # your stats, recent hands, leaderboards
+signal emote_received(seat, index)
 
 ## Set by main.gd on the server only.
 var server = null
@@ -86,6 +89,13 @@ func rpc_equip(slot: String, id: String, color: int) -> void:
 
 
 @rpc("any_peer", "call_remote", "reliable")
+func rpc_request_stats() -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_request_stats(multiplayer.get_remote_sender_id())
+
+
+@rpc("any_peer", "call_remote", "reliable")
 func rpc_claim_daily() -> void:
 	if not multiplayer.is_server():
 		return
@@ -129,6 +139,37 @@ func rpc_rebuy(amount: int) -> void:
 	if not multiplayer.is_server():
 		return
 	server.on_rebuy(multiplayer.get_remote_sender_id(), amount)
+
+
+## Open a private table (only people with its code can join) and sit at it.
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_create_private(seats: int, venue: int, stakes: int, buy_in: int) -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_create_private(multiplayer.get_remote_sender_id(), seats, venue, stakes, buy_in)
+
+
+## Join a friend's private table by its code (buy_in 0 = half the table maximum).
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_join_code(code: String, buy_in: int) -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_join_code(multiplayer.get_remote_sender_id(), code, buy_in)
+
+
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_chat(text: String) -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_chat(multiplayer.get_remote_sender_id(), text)
+
+
+## index into GameOptions.EMOTES
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_emote(index: int) -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_emote(multiplayer.get_remote_sender_id(), index)
 
 
 ## Skip the coming hands but keep the seat (rpc_sit_in comes back).
@@ -197,6 +238,21 @@ func rpc_table_state(state: Dictionary) -> void:
 @rpc("authority", "call_remote", "reliable")
 func rpc_hand_result(result: Dictionary) -> void:
 	hand_result_received.emit(result)
+
+
+@rpc("authority", "call_remote", "reliable")
+func rpc_chat_msg(seat: int, player_name: String, text: String) -> void:
+	chat_received.emit(seat, player_name, text)
+
+
+@rpc("authority", "call_remote", "reliable")
+func rpc_emote_msg(seat: int, index: int) -> void:
+	emote_received.emit(seat, index)
+
+
+@rpc("authority", "call_remote", "reliable")
+func rpc_stats(stats: Dictionary) -> void:
+	stats_received.emit(stats)
 
 
 @rpc("authority", "call_remote", "reliable")

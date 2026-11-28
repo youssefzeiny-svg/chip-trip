@@ -186,6 +186,9 @@ func _start_server(net, port: int, data_path: String) -> void:
 	game_server.name = "GameServer"
 	game_server.net = net
 	game_server.data_path = data_path
+	var a := _parse_args()
+	if a.has("sitout"):
+		game_server.sitout_seconds = maxi(5, int(a["sitout"]))
 	net.server = game_server
 	add_child(game_server)
 	print("Poker server listening on port ", port)
@@ -196,7 +199,7 @@ func _start_server(net, port: int, data_path: String) -> void:
 # "Customize Run Instances" launch arguments.
 func _parse_args() -> Dictionary:
 	var known := ["server", "text", "online", "demo", "port", "name", "address", "table", "seat", "buyin",
-			"password", "profile", "data", "auto"]
+			"password", "profile", "data", "auto", "sitout"]
 	var out := {}
 	var all_args: Array = []
 	all_args.append_array(OS.get_cmdline_args())

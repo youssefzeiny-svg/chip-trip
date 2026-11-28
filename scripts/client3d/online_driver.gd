@@ -24,14 +24,25 @@ var _session
 var _profile: Dictionary = {}
 var _joined := false
 var _tried_token := false
+var _save_login := true
+var _live_token := ""          # this session's login token (in memory), for reconnecting
+var _live_name := ""
+var _reconnects := 0           # automatic reconnect attempts left
 
 
 func _ready() -> void:
 	_session = SessionStore.new(session_profile)
 	_screen = MenuScreen.new()
 	add_child(_screen)
-	_screen.login_submitted.connect(func(n: String, p: String, r: bool): net.rpc_login.rpc_id(1, n, p, r))
-	_screen.register_submitted.connect(func(n: String, p: String, r: bool): net.rpc_register.rpc_id(1, n, p, r))
+	# Always ask for a login token: it is what lets the game reconnect by
+	# itself if the connection drops. It is only saved to disk ("remember me")
+	# when the box was ticked.
+	_screen.login_submitted.connect(func(n: String, p: String, r: bool):
+		_save_login = r
+		net.rpc_login.rpc_id(1, n, p, true))
+	_screen.register_submitted.connect(func(n: String, p: String, r: bool):
+		_save_login = r
+		net.rpc_register.rpc_id(1, n, p, true))
 	_screen.find_game_requested.connect(_on_find_game)
 	_screen.look_chosen.connect(func(look: Dictionary): net.rpc_set_look.rpc_id(1, look))
 	_screen.buy_requested.connect(func(id: String, color: int): net.rpc_buy_item.rpc_id(1, id, color))
@@ -56,6 +67,15 @@ func _ready() -> void:
 	view.rebuy_requested.connect(func(amount: int): net.rpc_rebuy.rpc_id(1, amount))
 	view.sit_in_requested.connect(func(): net.rpc_sit_in.rpc_id(1))
 	view.sit_out_requested.connect(func(): net.rpc_sit_out.rpc_id(1))
+	view.chat_requested.connect(func(t: String): net.rpc_chat.rpc_id(1, t))
+	view.emote_requested.connect(func(i: int): net.rpc_emote.rpc_id(1, i))
+	net.chat_received.connect(func(seat: int, who: String, text: String): view.show_chat(seat, who, text))
+	net.emote_received.connect(func(seat: int, i: int): view.show_emote(seat, i))
+	_screen.private_create_requested.connect(func(seats: int, venue: int, stakes: int, amount: int):
+		net.rpc_create_private.rpc_id(1, seats, venue, stakes, amount))
+	_screen.join_code_requested.connect(func(code: String): net.rpc_join_code.rpc_id(1, code, 0))
+	_screen.stats_requested.connect(func(): net.rpc_request_stats.rpc_id(1))
+	net.stats_received.connect(func(st: Dictionary): _screen.set_stats(st))
 	view.set_ingame(false)
 
 	multiplayer.connected_to_server.connect(_on_connected)
@@ -78,22 +98,44 @@ func _connect() -> void:
 # ------------------------------------------------------------------ connection
 
 func _on_connected() -> void:
-	if _session.token != "" and _session.player_name != "":
+	var who: String = _live_name if _live_token != "" else _session.player_name
+	var token: String = _live_token if _live_token != "" else _session.token
+	if token != "" and who != "":
 		_tried_token = true
-		_screen.show_status("Signing in as %s ..." % _session.player_name)
-		net.rpc_login_token.rpc_id(1, _session.player_name, _session.token)
+		_screen.show_status(("Reconnecting as %s ..." if _reconnects > 0 else "Signing in as %s ...") % who)
+		net.rpc_login_token.rpc_id(1, who, token)
 	else:
 		_screen.show_login(_first_name())
 
 
 func _on_failed() -> void:
+	if _reconnects > 0:
+		_retry_soon()
+		return
 	_screen.show_status("Could not reach the server. Is it running?", true)
 
 
+## Connection lost: try to get back in by itself (your seat is kept for you).
 func _on_dropped() -> void:
+	var was_seated: bool = _joined
 	_joined = false
 	view.set_ingame(false)
-	_screen.show_status("Disconnected from the server.", true)
+	if _live_token != "":
+		_reconnects = 6
+		_screen.show_status("Connection lost. Reconnecting ..." + ("\nYour seat is being kept for you." if was_seated else ""))
+		_retry_soon()
+	else:
+		_screen.show_status("Disconnected from the server.", true)
+
+
+func _retry_soon() -> void:
+	_reconnects -= 1
+	if _reconnects < 0:
+		_reconnects = 0
+		_screen.show_status("Could not reconnect. Your seat is kept for 10 minutes: try again.", true)
+		return
+	await get_tree().create_timer(2.5).timeout
+	_connect()
 
 
 func _first_name() -> String:
@@ -105,19 +147,33 @@ func _first_name() -> String:
 func _on_auth_ok(profile: Dictionary, token: String, is_new: bool) -> void:
 	_profile = profile
 	var who: String = str(profile.get("name", ""))
+	var reconnected: bool = _reconnects > 0
+	_reconnects = 0
 	if token != "":
-		_session.remember(who, token)          # "remember me" was ticked
-	elif not _tried_token:
-		_session.remember(who, "")             # password login without "remember me"
+		_live_token = token
+		_live_name = who
+		if _save_login:
+			_session.remember(who, token)          # "remember me" was ticked
+		else:
+			_session.remember(who, "")             # keep only the name
+	elif _tried_token and _live_token == "":
+		_live_token = _session.token
+		_live_name = who
 	_tried_token = false
-	_screen.show_welcome(profile, is_new)
+	if reconnected:
+		_screen.show_lobby()       # rpc_joined follows if a seat was kept
+	else:
+		_screen.show_welcome(profile, is_new)
 
 
 func _on_auth_failed(message: String) -> void:
 	if _tried_token:
 		# The saved login is no longer good: forget it and ask for the password.
 		_tried_token = false
-		_session.forget_token()
+		_reconnects = 0
+		if _live_token == _session.token:
+			_session.forget_token()
+		_live_token = ""
 		_screen.show_login(_first_name(), message)
 	else:
 		_screen.show_login_error(message)
@@ -133,8 +189,9 @@ func _on_daily_claimed(amount: int, streak: int) -> void:
 
 
 func _on_logout() -> void:
-	net.rpc_logout.rpc_id(1, _session.token)
+	net.rpc_logout.rpc_id(1, _live_token if _live_token != "" else _session.token)
 	_session.forget_token()
+	_live_token = ""
 	_profile = {}
 	_screen.show_login(_session.player_name)
 

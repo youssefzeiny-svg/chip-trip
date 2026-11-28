@@ -13,6 +13,7 @@ const Card2D = preload("res://scripts/client3d/card_2d.gd")
 const Overlay = preload("res://scripts/client3d/overlay.gd")
 const Audio = preload("res://scripts/client3d/audio.gd")
 const SoundSettings = preload("res://scripts/client3d/sound_settings.gd")
+const GameOptions = preload("res://scripts/shared/game_options.gd")
 
 signal action_pressed(action: String, amount: int)
 signal leave_pressed
@@ -22,6 +23,8 @@ signal quality_selected(index: int)
 signal rebuy_pressed(amount: int)
 signal sit_in_pressed
 signal sit_out_pressed
+signal chat_sent(text: String)
+signal emote_sent(index: int)
 signal reload_pressed
 
 const GOLD := Color(1.0, 0.84, 0.35)
@@ -45,6 +48,17 @@ var _menu_sit: Button
 var _menu_leave: Button
 var _sitting_out := false
 var _seated := false
+var _sitout_bar: Control
+var _chat_root: Control
+var _chat_log: VBoxContainer
+var _chat_input: LineEdit
+var _emote_grid: Control
+var _invite_panel: Control
+var _invite_label: Label
+var _invite_copy: Button
+var _invite_code := ""
+var _sitout_label: Label
+var _sitout_deadline_ms := 0     # 0 = no removal timer running
 
 var _title: Label
 var _banner: Label
@@ -111,6 +125,9 @@ func _ready() -> void:
 
 	_build_top(root)
 	_build_banner(root)
+	_build_sitout_bar(root)
+	_build_chat(root)
+	_build_invite(root)
 	_build_wallet(root)
 	_build_actions(root)
 	_build_center(root)
@@ -232,7 +249,7 @@ func _build_top(root: Control) -> void:
 	_quality_pick = OptionButton.new()
 	_quality_pick.focus_mode = Control.FOCUS_NONE
 	_paint(_quality_pick, C_BUTTON, Color(1, 1, 1), 18)
-	for q in ["Low", "Medium", "High"]:
+	for q in ["Low", "Medium", "High", "Ultra"]:
 		_quality_pick.add_item("Quality: " + str(q))
 	_quality_pick.item_selected.connect(func(i: int): quality_selected.emit(i))
 	right.add_child(_quality_pick)
@@ -249,7 +266,7 @@ func _build_top(root: Control) -> void:
 	_fps = _label(14, Color(0.6, 1.0, 0.6))
 	_fps.visible = false
 	root.add_child(_fps)
-	_pin(_fps, 1.0, 0.0, Vector2(14, 58))
+	_pin(_fps, 1.0, 0.0, Vector2(14, 104))
 
 
 func _build_banner(root: Control) -> void:
@@ -553,7 +570,7 @@ func _refresh_menu() -> void:
 
 func _build_help(root: Control) -> void:
 	_help = _label(13, Color(1, 1, 1, 0.55))
-	_help.text = "Drag: look around   Scroll / pinch: zoom   V: change view   R: reset view   F: fold   C: check/call   M: mute   Esc: menu   F3: FPS"
+	_help.text = "Drag: look around   Scroll / pinch: zoom   V: change view   R: reset view   F: fold   C: check/call   M: mute   Enter: chat   Esc: menu   F3: FPS"
 	_help.add_theme_constant_override("outline_size", 3)
 	root.add_child(_help)
 	_pin(_help, 0.5, 1.0, Vector2(0, 6))
@@ -710,14 +727,23 @@ func update_actions(state: Dictionary) -> void:
 	if _my_turn:
 		_last_turn_key = key
 
-	# centre prompt: busted (no chips) or sitting out
-	if seated and my_stack == 0 and not in_hand:
+	# the removal countdown for your seat, if you are sitting out
+	_sitout_deadline_ms = 0
+	if you >= 0 and you < seats.size() and seats[you].has("sitout_left"):
+		_sitout_deadline_ms = Time.get_ticks_msec() + int(float(seats[you]["sitout_left"]) * 1000.0)
+
+	# busted (no chips): the rebuy prompt in the middle; sitting out: a
+	# small bar at the top so the table stays in view
+	var busted: bool = seated and my_stack == 0 and not in_hand
+	if busted:
 		_show_rebuy(int(state.get("min_buy_in", 0)), int(state.get("max_buy_in", 0)), int(state.get("bankroll", 0)))
-	elif seated and sitting_out and not in_hand:
-		_show_sitout()
 	else:
 		_center_panel.visible = false
 		_center_mode = ""
+	_sitout_bar.visible = seated and sitting_out and not busted and not allow_reload
+	_chat_root.visible = not allow_reload       # nobody to chat with in the offline demo
+	set_invite_code(str(state.get("code", "")))
+	_refresh_sitout_bar()
 
 
 func _show_rebuy(min_buy: int, max_buy: int, wallet: int) -> void:
@@ -745,6 +771,160 @@ func _show_rebuy(min_buy: int, max_buy: int, wallet: int) -> void:
 		_center_slider.value = clampi(min_buy * 2, min_buy, maxi(cap, min_buy))
 	_center_amount.text = "Buy back in for %s" % Overlay.fmt(int(_center_slider.value))
 	_center_rebuy.text = "Rebuy"
+
+
+## Left side: the last few chat lines (they fade), a chat box (Enter or T),
+## and the quick emotes.
+func _build_chat(root: Control) -> void:
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 6)
+	col.custom_minimum_size = Vector2(300, 0)
+	col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(col)
+	_pin(col, 0.0, 0.5, Vector2(16, 0))
+	_chat_root = col
+	_chat_log = VBoxContainer.new()
+	_chat_log.add_theme_constant_override("separation", 2)
+	_chat_log.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	col.add_child(_chat_log)
+	_chat_input = LineEdit.new()
+	_chat_input.placeholder_text = "Say something ... (Enter to send)"
+	_chat_input.max_length = GameOptions.CHAT_MAX
+	_chat_input.custom_minimum_size = Vector2(300, 36)
+	_chat_input.visible = false
+	var box := StyleBoxFlat.new()
+	box.bg_color = Color(0.04, 0.04, 0.06, 0.85)
+	box.set_corner_radius_all(10)
+	box.set_content_margin_all(8)
+	_chat_input.add_theme_stylebox_override("normal", box)
+	_chat_input.add_theme_stylebox_override("focus", box)
+	_chat_input.text_submitted.connect(func(t: String):
+		if t.strip_edges() != "":
+			chat_sent.emit(t.strip_edges())
+		_close_chat())
+	_chat_input.gui_input.connect(func(e: InputEvent):
+		if e is InputEventKey and e.pressed and (e as InputEventKey).keycode == KEY_ESCAPE:
+			_close_chat()
+			_chat_input.accept_event())
+	col.add_child(_chat_input)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 6)
+	col.add_child(row)
+	var chat_btn := _button("Chat", 70, 32)
+	_paint(chat_btn, C_BUTTON, Color(1, 1, 1), 16)
+	chat_btn.pressed.connect(_open_chat)
+	row.add_child(chat_btn)
+	var emote_btn := _button("Emotes", 84, 32)
+	_paint(emote_btn, C_BUTTON, Color(1, 1, 1), 16)
+	emote_btn.pressed.connect(func(): _emote_grid.visible = not _emote_grid.visible)
+	row.add_child(emote_btn)
+	var grid := GridContainer.new()
+	grid.columns = 4
+	grid.add_theme_constant_override("h_separation", 6)
+	grid.add_theme_constant_override("v_separation", 6)
+	grid.visible = false
+	col.add_child(grid)
+	_emote_grid = grid
+	for i in range(GameOptions.EMOTES.size()):
+		var idx: int = i
+		var b := _button(str(GameOptions.EMOTES[i]), 70, 30)
+		b.add_theme_font_size_override("font_size", 13)
+		_paint(b, Color(0.20, 0.22, 0.30, 0.95), Color(1, 1, 1), 14)
+		b.pressed.connect(func():
+			emote_sent.emit(idx)
+			_emote_grid.visible = false)
+		grid.add_child(b)
+
+
+func _open_chat() -> void:
+	_chat_input.visible = true
+	_chat_input.grab_focus()
+
+
+func _close_chat() -> void:
+	_chat_input.text = ""
+	_chat_input.release_focus()
+	_chat_input.visible = false
+
+
+## A line in the chat log. Lines fade away after 15 seconds; at most 7 stay.
+func add_chat_line(who: String, text: String, mine: bool, emote: bool = false) -> void:
+	var l := _label(15, Color(1.0, 0.86, 0.45) if emote else Color(1, 1, 1))
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	l.custom_minimum_size = Vector2(300, 0)
+	l.text = "%s: %s" % ["You" if mine else who, text]
+	l.set_meta("born", Time.get_ticks_msec())
+	_chat_log.add_child(l)
+	while _chat_log.get_child_count() > 7:
+		var old: Node = _chat_log.get_child(0)
+		_chat_log.remove_child(old)
+		old.queue_free()
+
+
+## Private tables: the code to give your friends, with a Copy button.
+func _build_invite(root: Control) -> void:
+	var panel := _panel(Color(0.05, 0.05, 0.08, 0.8), 14, 8)
+	panel.visible = false
+	root.add_child(panel)
+	_pin(panel, 1.0, 0.0, Vector2(16, 60))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	panel.add_child(row)
+	_invite_label = _label(15, Color(1, 1, 1))
+	_invite_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(_invite_label)
+	_invite_copy = _button("Copy", 64, 28)
+	_paint(_invite_copy, GOLD, INK, 14)
+	_invite_copy.pressed.connect(func():
+		DisplayServer.clipboard_set(_invite_code)
+		_invite_copy.text = "Copied!"
+		await get_tree().create_timer(1.5).timeout
+		_invite_copy.text = "Copy")
+	row.add_child(_invite_copy)
+	_invite_panel = panel
+
+
+func set_invite_code(code: String) -> void:
+	_invite_code = code
+	_invite_panel.visible = code != ""
+	_invite_label.text = "Private table  ·  invite code  %s" % code
+
+
+## A small bar at the top while you sit out: the countdown to being taken
+## off the table, and a button to sit back in.
+func _build_sitout_bar(root: Control) -> void:
+	var panel := _panel(Color(0.45, 0.06, 0.05, 0.82), 20, 8)
+	panel.visible = false
+	root.add_child(panel)
+	_pin(panel, 0.5, 0.0, Vector2(0, 104))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 14)
+	panel.add_child(row)
+	var stop := TextureRect.new()
+	stop.texture = Overlay.stop_texture()
+	stop.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	stop.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	stop.custom_minimum_size = Vector2(26, 26)
+	stop.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(stop)
+	_sitout_label = _label(16)
+	_sitout_label.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	row.add_child(_sitout_label)
+	var back := _button("Sit back in", 120, 32)
+	_paint(back, Color(0.96, 0.96, 0.94), INK, 16)
+	back.pressed.connect(func(): sit_in_pressed.emit())
+	row.add_child(back)
+	_sitout_bar = panel
+
+
+func _refresh_sitout_bar() -> void:
+	if _sitout_bar == null or not _sitout_bar.visible:
+		return
+	var text := "You are sitting out"
+	if _sitout_deadline_ms > 0:
+		var left: int = maxi(0, int(ceil(float(_sitout_deadline_ms - Time.get_ticks_msec()) / 1000.0)))
+		text += "  ·  removed from the table in %d:%02d" % [left / 60, left % 60]
+	_sitout_label.text = text
 
 
 func _show_sitout() -> void:
@@ -818,6 +998,18 @@ func _update_status() -> void:
 
 func _process(_delta: float) -> void:
 	_update_status()
+	# chat lines fade out after 12-15 s
+	var now_ms: int = Time.get_ticks_msec()
+	for l in _chat_log.get_children():
+		var age: float = (now_ms - int(l.get_meta("born", now_ms))) / 1000.0
+		if age > 15.0:
+			l.queue_free()
+		else:
+			(l as Control).modulate.a = clampf((15.0 - age) / 3.0, 0.0, 1.0)
+	_refresh_sitout_bar()
+	if _center_mode == "rebuy" and _sitout_deadline_ms > 0:
+		var left: int = maxi(0, int(ceil(float(_sitout_deadline_ms - Time.get_ticks_msec()) / 1000.0)))
+		_center_title.text = "You're out of chips  ·  %d:%02d" % [left / 60, left % 60]
 	var now: int = Time.get_ticks_msec()
 	if _allin_armed_until > 0 and now > _allin_armed_until:
 		_allin_armed_until = 0
@@ -861,6 +1053,12 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		return
 	var ke: InputEventKey = event
 	if not ke.pressed or ke.echo:
+		return
+	if _chat_input.has_focus():
+		return
+	if (ke.keycode == KEY_ENTER or ke.keycode == KEY_T) and _chat_root.visible and not _menu_panel.visible:
+		_open_chat()
+		get_viewport().set_input_as_handled()
 		return
 	if ke.keycode == KEY_ESCAPE:
 		toggle_menu()
