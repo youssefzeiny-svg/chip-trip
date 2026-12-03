@@ -70,8 +70,16 @@ var _choice_seats := 6
 var _choice_venue := GameOptions.ANY_VENUE
 var _choice_stakes := 1
 var _private := false            # creating a private table instead of matchmaking
-var _return_page := "buyin"      # where a refused request sends you back to
+var _return_page := "play"      # where a refused request sends you back to
 var _code_edit: LineEdit
+var _center: Control
+var _play_root: Control
+var _watermark: TextureRect
+var _panel_logo: TextureRect
+var _size_cards: Dictionary = {}
+var _map_cards: Dictionary = {}
+var _play_title: Label
+var _play_wallet: Label
 var _friends_msg: Label
 var _stats_data: Dictionary = {}
 var _stats_tab := "me"
@@ -92,15 +100,43 @@ func _ready() -> void:
 	add_child(root)
 	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 
-	var dim := ColorRect.new()
-	dim.color = Color(0.02, 0.02, 0.04, 0.80)
-	dim.mouse_filter = Control.MOUSE_FILTER_STOP   # nothing behind is clickable
-	root.add_child(dim)
-	dim.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	# a solid felt-green backdrop: the 3D game is hidden behind the menus
+	var bg := TextureRect.new()
+	bg.texture = _backdrop()
+	bg.stretch_mode = TextureRect.STRETCH_SCALE
+	bg.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	bg.mouse_filter = Control.MOUSE_FILTER_STOP   # nothing behind is clickable
+	root.add_child(bg)
+	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	# a big faint chip turning slowly in the corner
+	_watermark = TextureRect.new()
+	_watermark.texture = load("res://assets/branding/logo.png") if ResourceLoader.exists("res://assets/branding/logo.png") else null
+	_watermark.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_watermark.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_watermark.size = Vector2(760, 760)
+	_watermark.pivot_offset = Vector2(380, 380)
+	_watermark.modulate = Color(1, 1, 1, 0.035)
+	_watermark.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.add_child(_watermark)
+	_watermark.anchor_left = 1.0
+	_watermark.anchor_right = 1.0
+	_watermark.anchor_top = 1.0
+	_watermark.anchor_bottom = 1.0
+	_watermark.position = Vector2(-470, -470)
+	_watermark.offset_left = -470
+	_watermark.offset_top = -470
+	_watermark.offset_right = 290
+	_watermark.offset_bottom = 290
 
 	var center := CenterContainer.new()
 	root.add_child(center)
 	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_center = center
+	_play_root = Control.new()
+	root.add_child(_play_root)
+	_play_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_play_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_play_root.visible = false
 
 	var panel := PanelContainer.new()
 	var sb := StyleBoxFlat.new()
@@ -117,17 +153,19 @@ func _ready() -> void:
 	col.add_theme_constant_override("separation", 14)
 	panel.add_child(col)
 
-	var title := _label("CHIP TRIP", 40, GOLD)
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	col.add_child(title)
+	var logo := TextureRect.new()
+	logo.texture = _watermark.texture
+	logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	logo.custom_minimum_size = Vector2(0, 118)
+	col.add_child(logo)
+	_panel_logo = logo
 
 	_build_status(_new_page(col, "status"))
 	_build_login(_new_page(col, "login"))
 	_build_welcome(_new_page(col, "welcome"))
 	_build_lobby(_new_page(col, "lobby"))
-	_build_size(_new_page(col, "size"))
-	_build_map(_new_page(col, "map"))
-	_build_buyin(_new_page(col, "buyin"))
+	_build_play(_play_root)
 	_build_wardrobe(_new_page(col, "wardrobe"))
 	_build_settings(_new_page(col, "settings"))
 	_build_friends(_new_page(col, "friends"))
@@ -305,30 +343,33 @@ func _build_lobby(page: VBoxContainer) -> void:
 	_primary(_play)
 	_play.pressed.connect(func():
 		_private = false
-		_show("size"))
+		_show("play"))
 	page.add_child(_play)
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 10)
+	page.add_child(grid)
 	var friends := _button("Play with friends")
 	friends.pressed.connect(func(): _show("friends"))
-	page.add_child(friends)
 	var stats_btn := _button("Stats & leaderboard")
 	stats_btn.pressed.connect(func(): _show("stats"))
-	page.add_child(stats_btn)
-
 	var wardrobe := _button("Wardrobe")
 	wardrobe.pressed.connect(func():
 		_creating = false
 		_wardrobe.open("wardrobe", _profile)
 		_show("wardrobe"))
-	page.add_child(wardrobe)
+	var settings_btn := _button("Settings")
+	settings_btn.pressed.connect(func(): _show("settings"))
+	for b in [friends, stats_btn, wardrobe, settings_btn]:
+		(b as Button).size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		grid.add_child(b)
 
 	_add_daily(page)
 
 	_online = _label("", 14, SOFT, true)
 	page.add_child(_online)
 
-	var settings_btn := _button("Settings")
-	settings_btn.pressed.connect(func(): _show("settings"))
-	page.add_child(settings_btn)
 
 	var logout := _button("Log out", 38)
 	logout.add_theme_font_size_override("font_size", 15)
@@ -352,7 +393,7 @@ func _build_friends(page: VBoxContainer) -> void:
 	_primary(create)
 	create.pressed.connect(func():
 		_private = true
-		_show("size"))
+		_show("play"))
 	page.add_child(create)
 	page.add_child(_label("Got a code from a friend?", 16, Color(1, 1, 1), true))
 	var row := HBoxContainer.new()
@@ -544,74 +585,208 @@ func _build_settings(page: VBoxContainer) -> void:
 	_back(page, "lobby")
 
 
-func _build_size(page: VBoxContainer) -> void:
-	page.add_child(_label("Choose your table", 22, Color(1, 1, 1), true))
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 12)
-	page.add_child(row)
-	var blurbs := {6: "Up to 6 players.\nFaster, more hands,\nmore action.", 9: "Up to 9 players.\nA full ring: slower,\nmore patient poker."}
+## The dark felt-green backdrop behind every menu.
+static func _backdrop() -> Texture2D:
+	var g := Gradient.new()
+	g.set_color(0, Color(0.09, 0.25, 0.17))
+	g.set_color(1, Color(0.01, 0.04, 0.03))
+	var t := GradientTexture2D.new()
+	t.gradient = g
+	t.fill = GradientTexture2D.FILL_RADIAL
+	t.fill_from = Vector2(0.5, 0.42)
+	t.fill_to = Vector2(1.05, 1.05)
+	t.width = 512
+	t.height = 512
+	return t
+
+
+func _process(delta: float) -> void:
+	if _watermark != null and _watermark.visible:
+		_watermark.rotation += delta * 0.05
+
+
+## A selectable card: dark panel, gold border when chosen.
+func _card(parent: Control, min_size: Vector2, on_press: Callable) -> Button:
+	var b := Button.new()
+	b.custom_minimum_size = min_size
+	b.toggle_mode = true
+	b.focus_mode = Control.FOCUS_NONE
+	for state in ["normal", "hover", "pressed", "hover_pressed"]:
+		var sb := StyleBoxFlat.new()
+		var on: bool = state.contains("pressed")
+		sb.bg_color = Color(0.05, 0.06, 0.08, 0.92) if not state.begins_with("hover") else Color(0.09, 0.10, 0.13, 0.95)
+		sb.set_corner_radius_all(14)
+		sb.border_color = GOLD if on else Color(1, 1, 1, 0.10)
+		sb.set_border_width_all(3 if on else 1)
+		sb.shadow_color = Color(0, 0, 0, 0.45)
+		sb.shadow_size = 8
+		b.add_theme_stylebox_override(state, sb)
+	b.pressed.connect(on_press)
+	parent.add_child(b)
+	return b
+
+
+func _section(parent: Control, text: String) -> void:
+	var l := _label(text, 18, GOLD)
+	parent.add_child(l)
+
+
+## The full-screen "Choose your game" page: table size, map (with pictures),
+## stakes and buy-in, all at once.
+func _build_play(root: Control) -> void:
+	var margin := MarginContainer.new()
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	for side in ["left", "right"]:
+		margin.add_theme_constant_override("margin_" + side, 56)
+	margin.add_theme_constant_override("margin_top", 28)
+	margin.add_theme_constant_override("margin_bottom", 28)
+	root.add_child(margin)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 14)
+	margin.add_child(col)
+
+	# header: logo, title, wallet, back
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 16)
+	col.add_child(head)
+	var logo := TextureRect.new()
+	logo.texture = _watermark.texture
+	logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	logo.custom_minimum_size = Vector2(72, 72)
+	head.add_child(logo)
+	_play_title = _label("Choose your game", 34, Color(1, 1, 1))
+	_play_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_play_title.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_play_title.autowrap_mode = TextServer.AUTOWRAP_OFF
+	head.add_child(_play_title)
+	_play_wallet = _label("", 22, GOLD)
+	_play_wallet.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_play_wallet.autowrap_mode = TextServer.AUTOWRAP_OFF
+	head.add_child(_play_wallet)
+	var back := _button("Back", 44)
+	back.custom_minimum_size.x = 110
+	back.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	back.pressed.connect(func(): _show("friends" if _private else "lobby"))
+	head.add_child(back)
+
+	# table size
+	_section(col, "Table")
+	var sizes := HBoxContainer.new()
+	sizes.add_theme_constant_override("separation", 14)
+	col.add_child(sizes)
+	var blurbs := {6: "Up to 6 players  ·  faster, more hands, more action", 9: "Up to 9 players  ·  a full ring, slower and more patient"}
 	for seats in GameOptions.SIZES:
 		var n: int = seats
-		var b := _button("%d-max\n\n%s" % [n, str(blurbs.get(n, ""))], 150)
-		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		b.pressed.connect(func():
-			_choice_seats = n
-			_show("map"))
-		row.add_child(b)
-	_back(page, "lobby")
+		var card := _card(sizes, Vector2(0, 74), func(): _pick_size(n))
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var v := VBoxContainer.new()
+		v.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT, Control.PRESET_MODE_MINSIZE, 12)
+		v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		v.alignment = BoxContainer.ALIGNMENT_CENTER
+		card.add_child(v)
+		var t := _label("%d-max" % n, 24, Color(1, 1, 1), true)
+		t.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		v.add_child(t)
+		var d := _label(str(blurbs.get(n, "")), 14, SOFT, true)
+		d.autowrap_mode = TextServer.AUTOWRAP_OFF
+		d.clip_text = true
+		d.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		v.add_child(d)
+		_size_cards[n] = card
 
-
-func _build_map(page: VBoxContainer) -> void:
-	page.add_child(_label("Choose a map", 22, Color(1, 1, 1), true))
-	var any := _button("Any map\nQuickest way into a game", 60)
-	_primary(any)
-	any.pressed.connect(func(): _pick_map(GameOptions.ANY_VENUE))
-	page.add_child(any)
+	# map, with a picture of each place
+	_section(col, "Map")
+	var maps := HBoxContainer.new()
+	maps.add_theme_constant_override("separation", 12)
+	col.add_child(maps)
+	var entries: Array = [[GameOptions.ANY_VENUE, "Any map", "quickest into a game", "res://assets/branding/logo.png"]]
 	for i in range(Venues.VENUES.size()):
-		var v: Dictionary = Venues.VENUES[i]
-		var idx: int = i
-		var b := _button("%s\n%s" % [v["name"], v["subtitle"]], 60)
-		b.pressed.connect(func(): _pick_map(idx))
-		page.add_child(b)
-	_back(page, "size")
+		var vv: Dictionary = Venues.VENUES[i]
+		entries.append([i, vv["name"], vv["subtitle"], "res://assets/branding/venue_%d.jpg" % i])
+	for e in entries:
+		var idx: int = e[0]
+		var card := _card(maps, Vector2(100, 200), func(): _pick_map(idx))
+		card.size_flags_stretch_ratio = 1.0
+		card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var v := VBoxContainer.new()
+		v.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT, Control.PRESET_MODE_MINSIZE, 8)
+		v.add_theme_constant_override("separation", 4)
+		v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		card.add_child(v)
+		var pic := TextureRect.new()
+		pic.texture = load(e[3]) if ResourceLoader.exists(e[3]) else null
+		pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		pic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED if idx >= 0 else TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		pic.custom_minimum_size = Vector2(1, 124)
+		pic.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		pic.clip_contents = true
+		pic.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		v.add_child(pic)
+		var t := _label(str(e[1]), 17, Color(1, 1, 1), true)
+		t.autowrap_mode = TextServer.AUTOWRAP_OFF
+		t.clip_text = true
+		t.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		v.add_child(t)
+		var d := _label(str(e[2]), 13, SOFT, true)
+		d.autowrap_mode = TextServer.AUTOWRAP_OFF
+		d.clip_text = true
+		d.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		v.add_child(d)
+		_map_cards[idx] = card
 
-
-func _build_buyin(page: VBoxContainer) -> void:
-	_buyin_summary = _label("", 16, SOFT, true)
-	page.add_child(_buyin_summary)
-
-	page.add_child(_label("Stakes (blinds)", 18))
+	# stakes, buy-in, go
+	var bottom := HBoxContainer.new()
+	bottom.add_theme_constant_override("separation", 28)
+	col.add_child(bottom)
+	var left := VBoxContainer.new()
+	left.add_theme_constant_override("separation", 8)
+	left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bottom.add_child(left)
+	_section(left, "Stakes (blinds)")
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 8)
-	page.add_child(row)
+	left.add_child(row)
+	_stake_buttons.clear()
 	for i in range(GameOptions.STAKES.size()):
-		var s: Dictionary = GameOptions.STAKES[i]
-		var idx: int = i
-		var b := _button("%s\n%d/%d" % [s["name"], int(s["sb"]), int(s["bb"])], 64)
-		b.toggle_mode = true
+		var st: Dictionary = GameOptions.STAKES[i]
+		var idx2: int = i
+		var b := _card(row, Vector2(0, 60), func(): _pick_stakes(idx2))
+		b.text = "%s\n%d / %d" % [st["name"], int(st["sb"]), int(st["bb"])]
+		b.add_theme_font_size_override("font_size", 16)
 		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		b.pressed.connect(func(): _pick_stakes(idx))
-		row.add_child(b)
 		_stake_buttons.append(b)
-
-	_buyin_label = _label("", 22, GOLD, true)
-	page.add_child(_buyin_label)
+	var right := VBoxContainer.new()
+	right.add_theme_constant_override("separation", 6)
+	right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bottom.add_child(right)
+	_buyin_label = _label("", 24, GOLD)
+	_buyin_label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	right.add_child(_buyin_label)
 	_buyin_slider = HSlider.new()
 	_buyin_slider.custom_minimum_size = Vector2(0, 28)
 	_buyin_slider.value_changed.connect(func(_v: float): _refresh_buyin_text())
-	page.add_child(_buyin_slider)
-	_buyin_range = _label("", 14, SOFT, true)
-	page.add_child(_buyin_range)
-
-	_buyin_msg = _label("", 16, RED, true)
-	page.add_child(_buyin_msg)
-
-	_find_btn = _button("Find a game", 54)
-	_find_btn.add_theme_font_size_override("font_size", 22)
+	right.add_child(_buyin_slider)
+	_buyin_range = _label("", 14, SOFT)
+	right.add_child(_buyin_range)
+	_buyin_summary = _label("", 1, SOFT)
+	_buyin_summary.visible = false
+	right.add_child(_buyin_summary)
+	_buyin_msg = _label("", 15, RED)
+	right.add_child(_buyin_msg)
+	_find_btn = _button("Find a game", 60)
+	_find_btn.add_theme_font_size_override("font_size", 24)
 	_primary(_find_btn)
+	_find_btn.custom_minimum_size.x = 280
+	_find_btn.size_flags_vertical = Control.SIZE_SHRINK_END
 	_find_btn.pressed.connect(_on_find)
-	page.add_child(_find_btn)
-	_back(page, "map")
+	bottom.add_child(_find_btn)
+
+
+func _pick_size(n: int) -> void:
+	_choice_seats = n
+	for k in _size_cards.keys():
+		(_size_cards[k] as Button).button_pressed = k == n
 
 
 # ====================================================================== API used by the driver
@@ -621,7 +796,11 @@ func _show(page_name: String) -> void:
 	_page = page_name
 	for key in _pages.keys():
 		(_pages[key] as Control).visible = key == page_name
-	if page_name == "buyin":
+	# game select is its own full-screen page; everything else sits in the panel
+	_center.visible = page_name != "play"
+	_play_root.visible = page_name == "play"
+	_watermark.visible = page_name != "play"
+	if page_name == "play":
 		_enter_buyin()
 	if page_name == "settings" and _settings != null:
 		_settings.refresh()
@@ -706,7 +885,7 @@ func update_profile(profile: Dictionary) -> void:
 	for n in _daily_notes:
 		(n as Label).visible = not available
 		(n as Label).text = "Daily reward claimed (day %d in a row). Come back tomorrow." % int(profile.get("streak", 0))
-	if _page == "buyin":
+	if _page == "play":
 		_enter_buyin()
 
 
@@ -741,7 +920,8 @@ func close() -> void:
 
 func _pick_map(venue: int) -> void:
 	_choice_venue = venue
-	_show("buyin")
+	for k in _map_cards.keys():
+		(_map_cards[k] as Button).button_pressed = k == venue
 
 
 func _chips() -> int:
@@ -753,6 +933,10 @@ func _enter_buyin() -> void:
 	if _choice_venue >= 0:
 		map_name = str(Venues.VENUES[_choice_venue]["name"])
 	_buyin_summary.text = "%d-max   ·   %s   ·   wallet %s" % [_choice_seats, map_name, commas(_chips())]
+	_play_title.text = "Create a private table" if _private else "Choose your game"
+	_play_wallet.text = "%s chips" % commas(_chips())
+	_pick_size(_choice_seats)
+	_pick_map(_choice_venue)
 	_buyin_msg.text = ""
 	# Stakes you cannot afford are greyed out; fall back to the best one you can.
 	var affordable := -1
@@ -797,7 +981,7 @@ func _refresh_buyin_text() -> void:
 
 func _on_find() -> void:
 	var amount: int = int(_buyin_slider.value)
-	_return_page = "buyin"
+	_return_page = "play"
 	if _private:
 		show_status("Opening your private table ...")
 		private_create_requested.emit(_choice_seats, _choice_venue, _choice_stakes, amount)

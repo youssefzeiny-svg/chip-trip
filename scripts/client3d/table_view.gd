@@ -197,6 +197,11 @@ func set_venue(index: int) -> void:
 func set_ingame(on: bool) -> void:
 	Audio.set_menu(not on)
 	_ui.menu_enabled = on
+	visible = on                  # the 3D table: not drawn behind the menus
+	_ui.visible = on
+	for c in get_children():
+		if c is CanvasLayer:
+			(c as CanvasLayer).visible = on
 	if not on:
 		_ui.close_menu()
 

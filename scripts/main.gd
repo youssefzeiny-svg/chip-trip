@@ -32,6 +32,7 @@ const TableViewScript = preload("res://scripts/client3d/table_view.gd")
 const DemoDriverScript = preload("res://scripts/client3d/demo_driver.gd")
 const OnlineDriverScript = preload("res://scripts/client3d/online_driver.gd")
 const AudioScript = preload("res://scripts/client3d/audio.gd")
+const IntroScript = preload("res://scripts/client3d/intro.gd")
 
 const DEFAULT_PORT := 7777
 
@@ -78,6 +79,8 @@ func _ready() -> void:
 		driver.port = port
 		driver.player_name = player_name
 		driver.session_profile = str(args.get("profile", _claim_profile()))
+		if not args.has("nointro"):
+			add_child(IntroScript.new())     # the chip spins in, then fades to the start screen
 		add_child(driver)
 	else:
 		_setup_window()
@@ -155,6 +158,7 @@ func _setup_window() -> void:
 	if DisplayServer.get_name() == "headless":
 		return
 	var w: Window = get_window()
+	w.title = "Chip Trip"
 	w.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
 	w.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
 	w.content_scale_size = Vector2i(1280, 720)
@@ -199,7 +203,7 @@ func _start_server(net, port: int, data_path: String) -> void:
 # "Customize Run Instances" launch arguments.
 func _parse_args() -> Dictionary:
 	var known := ["server", "text", "online", "demo", "port", "name", "address", "table", "seat", "buyin",
-			"password", "profile", "data", "auto", "sitout"]
+			"password", "profile", "data", "auto", "sitout", "nointro"]
 	var out := {}
 	var all_args: Array = []
 	all_args.append_array(OS.get_cmdline_args())
