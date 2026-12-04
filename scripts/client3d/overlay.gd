@@ -1,7 +1,9 @@
 extends Control
-## 2D things that follow 3D positions: player nameplates, bet amounts and the pot.
-## The table view projects a world point to the screen and calls place_*(); this
-## script only draws. Everything ignores the mouse so the camera can still be dragged.
+## 2D things over the table: player nameplates (following their heads), each
+## player's bet (a chip pill just under their nameplate), and the pot (a fixed
+## panel on the left: a pile of chips and the amount). The table view projects
+## world points to the screen and calls place_*(); this script only draws.
+## Everything ignores the mouse so the camera can still be dragged.
 
 const GOLD := Color(1.0, 0.84, 0.35)
 const BORDER_IDLE := Color(0.30, 0.30, 0.36)
@@ -19,6 +21,76 @@ var _pot_label: Label
 
 
 static var _stop_tex: ImageTexture = null
+static var _pile_tex: ImageTexture = null
+static var _chip_tex: ImageTexture = null
+
+const CHIP_COLS := [Color(0.80, 0.10, 0.14), Color(0.12, 0.45, 0.85), Color(0.12, 0.55, 0.28), Color(0.12, 0.12, 0.14), Color(0.95, 0.75, 0.20)]
+
+
+## Paint one chip seen from slightly above: a coloured edge band with white
+## stripes, then the top face with a white ring. Painted in order, so later
+## chips cover earlier ones.
+static func _paint_chip(img: Image, c: Vector2, rx: float, ry: float, thick: float, col: Color) -> void:
+	var x0: int = maxi(0, int(c.x - rx - 1))
+	var x1: int = mini(img.get_width() - 1, int(c.x + rx + 1))
+	var y0: int = maxi(0, int(c.y - ry - 1))
+	var y1: int = mini(img.get_height() - 1, int(c.y + thick + ry + 1))
+	for y in range(y0, y1 + 1):
+		for x in range(x0, x1 + 1):
+			var px := Vector2(x + 0.5, y + 0.5)
+			var dx: float = (px.x - c.x) / rx
+			if absf(dx) > 1.0:
+				continue
+			var half: float = ry * sqrt(maxf(0.0, 1.0 - dx * dx))
+			var top_d: float = (px.y - c.y) / ry
+			var on_top: bool = dx * dx + top_d * top_d <= 1.0
+			var on_side: bool = px.y >= c.y and px.y <= c.y + thick + half
+			if on_top:
+				var r: float = sqrt(dx * dx + top_d * top_d)
+				var face: Color = col
+				if r > 0.62 and r < 0.74:
+					face = Color(0.97, 0.95, 0.9)
+				elif r > 0.86:
+					var a: float = atan2(top_d, dx)
+					face = Color(0.97, 0.95, 0.9) if fmod(a + TAU, TAU / 6.0) < 0.35 else col.lightened(0.08)
+				img.set_pixel(x, y, face)
+			elif on_side:
+				var stripe: bool = fmod(dx + 1.0, 0.5) < 0.16
+				img.set_pixel(x, y, Color(0.97, 0.95, 0.9) if stripe else col.darkened(0.3))
+
+
+## A pile of chips for the pot panel, drawn once.
+static func pile_texture() -> ImageTexture:
+	if _pile_tex != null:
+		return _pile_tex
+	var img := Image.create_empty(120, 96, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	# three stacks at the back, two at the front, a couple lying loose
+	# [bottom chip centre, how many, first colour]; back row first so the front covers it
+	var stacks := [[Vector2(34, 54), 5, 0], [Vector2(62, 50), 7, 1], [Vector2(90, 56), 4, 3],
+		[Vector2(48, 74), 3, 4], [Vector2(78, 76), 4, 2]]
+	for st in stacks:
+		var base: Vector2 = st[0]
+		for k in range(int(st[1])):
+			_paint_chip(img, base - Vector2(0, k * 6.0), 15.0, 6.0, 5.0, CHIP_COLS[(int(st[2]) + k) % CHIP_COLS.size()])
+	_paint_chip(img, Vector2(18, 82), 13.0, 5.0, 4.0, CHIP_COLS[1])
+	_paint_chip(img, Vector2(104, 80), 13.0, 5.0, 4.0, CHIP_COLS[0])
+	img.generate_mipmaps()
+	_pile_tex = ImageTexture.create_from_image(img)
+	return _pile_tex
+
+
+## A single chip, face on, for the bet pills.
+static func chip_texture() -> ImageTexture:
+	if _chip_tex != null:
+		return _chip_tex
+	var n := 48
+	var img := Image.create_empty(n, n, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0, 0, 0, 0))
+	_paint_chip(img, Vector2(24, 24), 21.0, 21.0, 0.0, CHIP_COLS[0])
+	img.generate_mipmaps()
+	_chip_tex = ImageTexture.create_from_image(img)
+	return _chip_tex
 
 ## A red octagon with a white border and "OUT", drawn once.
 static func stop_texture() -> ImageTexture:
@@ -103,11 +175,36 @@ func _panel_style(bg: Color, border: Color, radius: int, border_w: int) -> Style
 	return sb
 
 
+## The pot: pinned to the left edge, halfway down. A pile of chips, "POT", the amount.
 func _build_pot() -> void:
 	_pot_panel = PanelContainer.new()
-	_pot_panel.add_theme_stylebox_override("panel", _panel_style(Color(0.05, 0.05, 0.07, 0.90), GOLD, 16, 0))
-	_pot_label = _label(20, GOLD)
-	_pot_panel.add_child(_pot_label)
+	var sb := _panel_style(Color(0.04, 0.04, 0.06, 0.82), GOLD, 14, 1)
+	sb.border_color = Color(GOLD.r, GOLD.g, GOLD.b, 0.35)
+	sb.content_margin_left = 10.0
+	sb.content_margin_right = 18.0
+	sb.content_margin_top = 8.0
+	sb.content_margin_bottom = 8.0
+	_pot_panel.add_theme_stylebox_override("panel", sb)
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 10)
+	_pot_panel.add_child(row)
+	var icon := TextureRect.new()
+	icon.texture = pile_texture()
+	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	icon.custom_minimum_size = Vector2(70, 56)
+	row.add_child(icon)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", -4)
+	col.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_child(col)
+	var title := _label(13, Color(0.80, 0.84, 0.92))
+	title.text = "POT"
+	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	col.add_child(title)
+	_pot_label = _label(26, GOLD)
+	_pot_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	col.add_child(_pot_label)
 	_pot_panel.visible = false
 	add_child(_pot_panel)
 	_ignore_mouse(_pot_panel)
@@ -174,14 +271,23 @@ func build(num_seats: int) -> void:
 		})
 
 		var bpanel := PanelContainer.new()
-		var bsb := _panel_style(Color(0.05, 0.05, 0.07, 0.85), GOLD, 11, 0)
+		var bsb := _panel_style(Color(0.05, 0.05, 0.07, 0.88), GOLD, 11, 0)
 		bsb.content_margin_top = 2.0
 		bsb.content_margin_bottom = 3.0
-		bsb.content_margin_left = 9.0
-		bsb.content_margin_right = 9.0
+		bsb.content_margin_left = 5.0
+		bsb.content_margin_right = 10.0
 		bpanel.add_theme_stylebox_override("panel", bsb)
-		var bl := _label(14, GOLD)
-		bpanel.add_child(bl)
+		var brow := HBoxContainer.new()
+		brow.add_theme_constant_override("separation", 5)
+		bpanel.add_child(brow)
+		var chip := TextureRect.new()
+		chip.texture = chip_texture()
+		chip.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		chip.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		chip.custom_minimum_size = Vector2(18, 18)
+		brow.add_child(chip)
+		var bl := _label(15, GOLD)
+		brow.add_child(bl)
 		bpanel.visible = false
 		add_child(bpanel)
 		_ignore_mouse(bpanel)
@@ -302,7 +408,11 @@ func place_plate(i: int, screen_pos: Vector2, on_screen: bool) -> void:
 	if not on_screen:
 		panel.visible = false
 		return
-	panel.position = (screen_pos - Vector2(panel.size.x * 0.5, panel.size.y)).round()
+	# above the head, but never off the screen or under the top bar
+	var pos: Vector2 = screen_pos - Vector2(panel.size.x * 0.5, panel.size.y)
+	pos.x = clampf(pos.x, 6.0, size.x - panel.size.x - 6.0)
+	pos.y = clampf(pos.y, 58.0, size.y - panel.size.y - 6.0)
+	panel.position = pos.round()
 	if _bubbles.has(i):
 		var b: Dictionary = _bubbles[i]
 		var bp: Control = b["panel"]
@@ -310,24 +420,32 @@ func place_plate(i: int, screen_pos: Vector2, on_screen: bool) -> void:
 			bp.queue_free()
 			_bubbles.erase(i)
 		else:
-			var pos: Vector2 = panel.position + Vector2(panel.size.x * 0.5 - bp.size.x * 0.5, -bp.size.y - 6.0)
-			if pos.y < 6.0:
-				pos.y = panel.position.y + panel.size.y + 6.0     # no room above: show it below the plate
-			bp.position = pos.round()
+			var bpos: Vector2 = panel.position + Vector2(panel.size.x * 0.5 - bp.size.x * 0.5, -bp.size.y - 6.0)
+			if bpos.y < 6.0:
+				bpos.y = panel.position.y + panel.size.y + 6.0     # no room above: show it below the plate
+			bp.position = bpos.round()
 
 
-func set_bet(i: int, amount: int, screen_pos: Vector2, on_screen: bool) -> void:
+## A player's bet this street: tucked under their nameplate (call after
+## place_plate), or, with no nameplate showing (your own seat), centred on
+## head_pos, the point above their head.
+func set_bet(i: int, amount: int, head_pos: Vector2, on_screen: bool) -> void:
 	if i < 0 or i >= _bets.size():
 		return
 	var panel: Control = _bets[i]["panel"]
 	panel.visible = amount > 0 and on_screen
-	if amount > 0:
-		(_bets[i]["label"] as Label).text = fmt(amount)
-		panel.position = (screen_pos - panel.size * 0.5).round()
+	if amount <= 0 or not on_screen:
+		return
+	(_bets[i]["label"] as Label).text = fmt(amount)
+	var plate: Control = _plates[i]["panel"] if i < _plates.size() else null
+	if plate != null and plate.visible:
+		panel.position = (plate.position + Vector2(plate.size.x * 0.5 - panel.size.x * 0.5, plate.size.y + 4.0)).round()
+	else:
+		panel.position = (head_pos - panel.size * 0.5).round()
 
 
-func set_pot(amount: int, screen_pos: Vector2, on_screen: bool) -> void:
-	_pot_panel.visible = amount > 0 and on_screen
+func set_pot(amount: int) -> void:
+	_pot_panel.visible = amount > 0
 	if amount > 0:
-		_pot_label.text = "POT  " + fmt(amount)
-		_pot_panel.position = (screen_pos - _pot_panel.size * 0.5).round()
+		_pot_label.text = fmt(amount)
+		_pot_panel.position = Vector2(16.0, size.y * 0.42 - _pot_panel.size.y * 0.5).round()

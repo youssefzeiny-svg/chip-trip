@@ -28,6 +28,7 @@ var _save_login := true
 var _live_token := ""          # this session's login token (in memory), for reconnecting
 var _live_name := ""
 var _reconnects := 0           # automatic reconnect attempts left
+var _reveal := false           # joined a table, waiting for its first state before showing it
 
 
 func _ready() -> void:
@@ -208,13 +209,25 @@ func _on_find_game(seats: int, venue: int, stakes: int, amount: int) -> void:
 
 func _on_joined(_room_id: int, _seat: int) -> void:
 	_joined = true
+	view.show_message("")
+	# Keep the menu up until the table's first state arrives: it says which map
+	# this table is on, so the right room (and its music) is ready before we
+	# show anything. A safety timer shows the table anyway if the state is slow.
+	_reveal = true
+	get_tree().create_timer(2.0).timeout.connect(_reveal_table)
+
+
+func _reveal_table() -> void:
+	if not _reveal or not _joined:
+		return
+	_reveal = false
 	_screen.close()
 	view.set_ingame(true)
-	view.show_message("")
 
 
 func _on_left(_bankroll: int) -> void:
 	_joined = false
+	_reveal = false
 	view.set_ingame(false)
 	if not _profile.is_empty():
 		_screen.show_lobby()
@@ -224,6 +237,7 @@ func _on_left(_bankroll: int) -> void:
 
 func _on_state(state: Dictionary) -> void:
 	view.apply_state(state)
+	_reveal_table()
 
 
 func _on_result(result: Dictionary) -> void:

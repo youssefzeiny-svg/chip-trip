@@ -1,4 +1,5 @@
-Third-party assets in this folder (all CC0 1.0, public domain):
+Third-party assets in this folder (CC0 / free licences; the casino music
+needs a credit, see audio/music below):
 
 characters/   Quaternius - Universal Base Characters (Standard)   https://quaternius.com
 animations/   Quaternius - Universal Animation Library (Standard) https://quaternius.com
@@ -15,12 +16,17 @@ audio/ambience/ resold on their own). Human-made tracks only.  https://pixabay.c
               alley_1   "Industrial Metal" - 331music
               alley_2   "Grunge Music" - 331music
               alley_3   "190501 - Dark / Industrial / Ambient" - WELC0MEИ0
-              vault_1   "Genesis - pop rap beat" - AmsleyBeats
-              vault_2   "hip hop beat" - ENheee
-              ambience: casino floor (Phoenix AZ), large crowd, busy restaurant,
+              ambience: busy restaurant,
               sea + seagulls, harbour seagulls, NYC rooftop night, busy bar,
               night city side street (freesound community / jadeallencook /
               DOBCommunications / JonathanSlatterMusic via Pixabay)
+audio/music/  vault_1..3 (the casino): Kevin MacLeod (incompetech.com),
+              Creative Commons: By Attribution 4.0 License
+              http://creativecommons.org/licenses/by/4.0/
+              These must be credited in the game's credits / store page:
+              vault_1   "Backbay Lounge" Kevin MacLeod (incompetech.com)
+              vault_2   "Smooth Lovin" Kevin MacLeod (incompetech.com)
+              vault_3   "Lobby Time" Kevin MacLeod (incompetech.com)
 models/       Poly Haven - scanned 3D models, 1K textures (CC0)   https://polyhaven.com
 paintings/    The Metropolitan Museum of Art, Open Access (public domain, CC0)
               Cezanne "The Card Players"; de La Tour "The Fortune-Teller";

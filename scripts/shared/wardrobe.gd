@@ -13,7 +13,7 @@ extends RefCounted
 
 const BODIES := ["m", "f"]
 const BODY_NAMES := {"m": "Guy", "f": "Girl"}
-const SKIN_NAMES := ["Deep", "Light"]
+const SKIN_NAMES := ["Black", "White"]   # underwear colour (the two body textures differ only there)
 
 ## Hairstyles per body. "" = bald. Files live in res://assets/characters/hair/.
 const HAIR := {
@@ -40,8 +40,12 @@ const HAIR_COLORS := [
 ]
 const HAIR_COLOR_NAMES := ["Black", "Dark brown", "Brown", "Blonde", "Red", "Grey", "White", "Pink", "Blue"]
 
-const SLOTS := ["top", "bottom", "shoes", "glasses", "hat", "ring"]
-const SLOT_NAMES := {"top": "Tops", "bottom": "Bottoms", "shoes": "Shoes", "glasses": "Glasses", "hat": "Hats", "ring": "Rings"}
+const SLOTS := ["top", "bottom", "shoes", "glasses", "hat", "ring", "drink", "table"]
+const SLOT_NAMES := {"top": "Tops", "bottom": "Bottoms", "shoes": "Shoes", "glasses": "Glasses", "hat": "Hats",
+	"ring": "Rings", "drink": "Drinks", "table": "Table"}
+## Slots that are not worn: they sit on the table in front of the player
+## (drawn by table_props.gd, not avatar.gd).
+const TABLE_SLOTS := ["drink", "table"]
 
 const RARITY_NAMES := ["Common", "Rare", "Epic", "Legendary"]
 const RARITY_COLORS := [Color(0.80, 0.84, 0.90), Color(0.35, 0.65, 1.0), Color(0.75, 0.45, 1.0), Color(1.0, 0.78, 0.25)]
@@ -78,14 +82,35 @@ const ITEMS := [
 	{"id": "shades", "name": "Sunglasses", "slot": "glasses", "price": 900, "level": 2, "rarity": 1, "colors": false, "color": 1, "lens": "dark"},
 	{"id": "aviators", "name": "Gold Aviators", "slot": "glasses", "price": 3000, "level": 5, "rarity": 2, "colors": false, "color": 5, "lens": "dark", "metal": true},
 	# --- hats
-	{"id": "cap", "name": "Cap", "slot": "hat", "price": 450, "level": 1, "rarity": 0, "colors": true, "color": 3, "shape": "cap"},
+	{"id": "cap", "name": "Baseball Cap", "slot": "hat", "price": 450, "level": 1, "rarity": 0, "colors": true, "color": 3, "shape": "cap"},
+	{"id": "backcap", "name": "Backwards Cap", "slot": "hat", "price": 500, "level": 1, "rarity": 0, "colors": true, "color": 8, "shape": "backcap"},
 	{"id": "beanie", "name": "Beanie", "slot": "hat", "price": 400, "level": 1, "rarity": 0, "colors": true, "color": 2, "shape": "beanie"},
+	{"id": "bucket", "name": "Bucket Hat", "slot": "hat", "price": 700, "level": 2, "rarity": 0, "colors": true, "color": 13, "shape": "bucket"},
+	{"id": "visor", "name": "Dealer Visor", "slot": "hat", "price": 800, "level": 2, "rarity": 0, "colors": false, "color": 6, "shape": "visor"},
+	{"id": "beret", "name": "Beret", "slot": "hat", "price": 900, "level": 2, "rarity": 1, "colors": true, "color": 3, "shape": "beret"},
 	{"id": "fedora", "name": "Fedora", "slot": "hat", "price": 1800, "level": 4, "rarity": 1, "colors": false, "color": 1, "shape": "fedora"},
+	{"id": "bowler", "name": "Bowler Hat", "slot": "hat", "price": 2200, "level": 4, "rarity": 1, "colors": false, "color": 1, "shape": "bowler"},
 	{"id": "cowboy", "name": "Cowboy Hat", "slot": "hat", "price": 3500, "level": 6, "rarity": 2, "colors": false, "color": 12, "shape": "cowboy"},
+	{"id": "tophat", "name": "Top Hat", "slot": "hat", "price": 4000, "level": 6, "rarity": 2, "colors": false, "color": 1, "shape": "tophat"},
+	{"id": "white_cowboy", "name": "White Stetson", "slot": "hat", "price": 6000, "level": 8, "rarity": 2, "colors": false, "color": 0, "shape": "cowboy"},
+	{"id": "crown", "name": "Gold Crown", "slot": "hat", "price": 30000, "level": 12, "rarity": 3, "colors": false, "color": 5, "shape": "crown"},
 	# --- rings
 	{"id": "silver_ring", "name": "Silver Ring", "slot": "ring", "price": 1000, "level": 2, "rarity": 1, "colors": false, "metal_color": Color(0.82, 0.84, 0.88)},
 	{"id": "gold_ring", "name": "Gold Ring", "slot": "ring", "price": 5000, "level": 5, "rarity": 2, "colors": false, "metal_color": Color(1.0, 0.78, 0.25)},
 	{"id": "diamond_ring", "name": "Diamond Ring", "slot": "ring", "price": 20000, "level": 10, "rarity": 3, "colors": false, "metal_color": Color(0.85, 0.95, 1.0), "gem": true},
+	# --- drinks (on the table in front of you; "prop" is the shape table_props.gd draws)
+	{"id": "coffee", "name": "Coffee", "slot": "drink", "price": 200, "level": 1, "rarity": 0, "colors": false, "prop": "coffee"},
+	{"id": "beer", "name": "Beer", "slot": "drink", "price": 300, "level": 1, "rarity": 0, "colors": false, "prop": "beer"},
+	{"id": "whiskey", "name": "Whiskey on the Rocks", "slot": "drink", "price": 900, "level": 2, "rarity": 1, "colors": false, "prop": "whiskey"},
+	{"id": "martini", "name": "Martini", "slot": "drink", "price": 1500, "level": 3, "rarity": 1, "colors": false, "prop": "martini"},
+	{"id": "champagne", "name": "Champagne", "slot": "drink", "price": 4000, "level": 5, "rarity": 2, "colors": false, "prop": "champagne"},
+	# --- table items
+	{"id": "dice", "name": "Lucky Dice", "slot": "table", "price": 600, "level": 1, "rarity": 0, "colors": false, "prop": "dice"},
+	{"id": "cigar", "name": "Cigar & Ashtray", "slot": "table", "price": 1200, "level": 2, "rarity": 1, "colors": false, "prop": "cigar"},
+	{"id": "lighter", "name": "Gold Lighter", "slot": "table", "price": 2500, "level": 4, "rarity": 1, "colors": false, "prop": "lighter"},
+	{"id": "revolver", "name": "Revolver", "slot": "table", "price": 5000, "level": 6, "rarity": 2, "colors": false, "prop": "revolver"},
+	{"id": "cash", "name": "Stack of Cash", "slot": "table", "price": 8000, "level": 7, "rarity": 2, "colors": false, "prop": "cash"},
+	{"id": "gold_bar", "name": "Gold Bar", "slot": "table", "price": 25000, "level": 10, "rarity": 3, "colors": false, "prop": "gold_bar"},
 ]
 
 

@@ -25,6 +25,7 @@ const Venues = preload("res://scripts/client3d/venues.gd")
 const WardrobePanel = preload("res://scripts/client3d/wardrobe_panel.gd")
 const SoundSettings = preload("res://scripts/client3d/sound_settings.gd")
 const Card2D = preload("res://scripts/client3d/card_2d.gd")
+const Credits = preload("res://scripts/client3d/credits.gd")
 
 const GOLD := Color(1.0, 0.84, 0.35)
 const SOFT := Color(0.75, 0.8, 0.9)
@@ -38,6 +39,7 @@ var _wardrobe
 var _settings
 var _creating := false           # first login: choosing a character before anything else
 var _welcome_is_new := false
+var _credits_from := "lobby"     # the page the Credits button was pressed on
 
 # status
 var _status_label: Label
@@ -170,6 +172,7 @@ func _ready() -> void:
 	_build_settings(_new_page(col, "settings"))
 	_build_friends(_new_page(col, "friends"))
 	_build_stats(_new_page(col, "stats"))
+	_build_credits(_new_page(col, "credits"))
 	show_status("")
 
 
@@ -285,6 +288,7 @@ func _build_login(page: VBoxContainer) -> void:
 	_register_btn = _button("Create account")
 	_register_btn.pressed.connect(func(): _submit(true))
 	page.add_child(_register_btn)
+	page.add_child(_credits_button("login"))
 
 
 func _build_welcome(page: VBoxContainer) -> void:
@@ -375,6 +379,7 @@ func _build_lobby(page: VBoxContainer) -> void:
 	logout.add_theme_font_size_override("font_size", 15)
 	logout.pressed.connect(func(): logout_pressed.emit())
 	page.add_child(logout)
+	page.add_child(_credits_button("lobby"))
 
 
 func _build_wardrobe(page: VBoxContainer) -> void:
@@ -583,6 +588,38 @@ func _build_settings(page: VBoxContainer) -> void:
 	_settings = SoundSettings.new()
 	page.add_child(_settings)
 	_back(page, "lobby")
+
+
+## A small, quiet "Credits" link under a page.
+func _credits_button(from_page: String) -> Button:
+	var b := Button.new()
+	b.text = "Credits"
+	b.flat = true
+	b.focus_mode = Control.FOCUS_NONE
+	b.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	b.add_theme_font_size_override("font_size", 13)
+	b.add_theme_color_override("font_color", SOFT.darkened(0.15))
+	b.add_theme_color_override("font_hover_color", GOLD)
+	b.pressed.connect(func():
+		_credits_from = from_page
+		_show("credits"))
+	return b
+
+
+## Everyone whose art, music and models are in the game (see credits.gd).
+func _build_credits(page: VBoxContainer) -> void:
+	page.add_child(_label("Credits", 24, GOLD, true))
+	var text := RichTextLabel.new()
+	text.bbcode_enabled = true
+	text.text = Credits.bbcode(GOLD, SOFT)
+	text.custom_minimum_size = Vector2(560, 380)
+	text.scroll_active = true
+	text.selection_enabled = true
+	page.add_child(text)
+	var b := _button("Back", 38)
+	b.add_theme_font_size_override("font_size", 15)
+	b.pressed.connect(func(): _show(_credits_from))
+	page.add_child(b)
 
 
 ## The dark felt-green backdrop behind every menu.

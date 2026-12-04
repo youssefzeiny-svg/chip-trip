@@ -15,6 +15,12 @@ extends RefCounted
 ##   blinking lights. The player's own seat looks towards -Z, so each venue
 ##   puts its showpiece there. Keep people and props outside an ellipse of
 ##   about 4.2 m x 3.4 m around the main table, or they collide with the seats.
+##
+## CAMERA
+##   "cam_min" / "cam_max": the box the camera must stay inside (walls, ceiling).
+##   Anything hanging over the main table goes in the "overhead" group (see
+##   overhead_begin/end); it is hidden while the camera looks down from above
+##   "overhead_y", so the top view sees the cards and not the lamp.
 
 const Ambient = preload("res://scripts/client3d/ambient.gd")
 
@@ -28,6 +34,9 @@ const VENUES := [
 		"light_energy": 9.0,
 		"table_model": "",
 		"chair_model": "res://assets/models/ArmChair_01/ArmChair_01_1k.gltf",
+		"cam_min": Vector3(-14.3, 0.35, -15.3),
+		"cam_max": Vector3(14.3, 4.7, 9.3),
+		"overhead_y": 3.4,
 	},
 	{
 		"name": "Skyline Terrace",
@@ -38,6 +47,9 @@ const VENUES := [
 		"light_energy": 10.0,
 		"table_model": "",
 		"chair_model": "res://assets/models/dining_chair_02/dining_chair_02_1k.gltf",
+		"cam_min": Vector3(-10.6, 0.35, -9.6),
+		"cam_max": Vector3(10.6, 8.0, 7.6),
+		"overhead_y": 3.7,
 	},
 	{
 		"name": "Neon Alley",
@@ -48,6 +60,9 @@ const VENUES := [
 		"light_energy": 10.0,
 		"table_model": "",
 		"chair_model": "res://assets/models/ArmChair_01/ArmChair_01_1k.gltf",
+		"cam_min": Vector3(-4.2, 0.35, -15.4),
+		"cam_max": Vector3(4.2, 4.85, 11.4),     # under the lantern wires
+		"overhead_y": 3.6,
 	},
 	{
 		"name": "Sunset Cove",
@@ -58,8 +73,25 @@ const VENUES := [
 		"light_energy": 8.0,
 		"table_model": "",
 		"chair_model": "res://assets/models/gallinera_chair/gallinera_chair_1k.gltf",
+		"cam_min": Vector3(-10.6, 0.35, -6.6),
+		"cam_max": Vector3(10.6, 7.0, 5.6),
+		"overhead_y": 2.9,
 	},
 ]
+
+
+## Wrap the building of things that hang over the main table:
+##   var k := overhead_begin(root)  ...lamps, beams...  overhead_end(root, k)
+## Everything added in between, except the lights themselves, joins "overhead".
+static func overhead_begin(root: Node3D) -> int:
+	return root.get_child_count()
+
+
+static func overhead_end(root: Node3D, start: int) -> void:
+	for i in range(start, root.get_child_count()):
+		var c: Node = root.get_child(i)
+		if not (c is Light3D):
+			c.add_to_group("overhead")
 
 
 static func names() -> Array:
@@ -886,7 +918,9 @@ static func _build_vault(root: Node3D, amb) -> void:
 	amb.add_person(amb.outfit("suit"), "stand", Vector3(-0.5, 0, -9.5), 10.0, 0)
 
 	# a grand chandelier over your table: the room's main light
+	var oh := overhead_begin(root)
 	lamp(root, "grand", Vector3(0, 5.1, 0), 0.0, Color(1.0, 0.8, 0.55), 3.4, 11.0, true)
+	overhead_end(root, oh)
 
 	# wall sconces all round, each a real little light
 	for x in [-12.5, -5.0, 5.0, 12.5]:
@@ -1102,9 +1136,11 @@ static func _build_rooftop(root: Node3D, amb) -> void:
 	for x in [-3.6, 3.6]:
 		cyl(root, Vector3(x, 2.3, 0.0), 0.06, 4.6, steel)
 		amb.block_circle(Vector3(x, 0, 0), 0.1)
+	var oh := overhead_begin(root)
 	box(root, Vector3(0, 4.6, 0), Vector3(7.4, 0.1, 0.1), steel)
 	for x in [-1.1, 0.0, 1.1]:
 		lamp(root, "pendant", Vector3(x, 4.55, 0.0), 0.0, Color(1.0, 0.8, 0.55), 1.2, 5.0, x == 0.0)
+	overhead_end(root, oh)
 
 	# two paintings by the elevators, each with its picture light
 	painting(root, "skyline_circus", Vector3(7.6, 1.75, -9.08), 0.0, 0.55)
@@ -1331,8 +1367,10 @@ static func _build_alley(root: Node3D, amb) -> void:
 	vent.amount = 10
 	root.add_child(vent)
 	# a caged work light hanging over the table on a cable
+	var oh := overhead_begin(root)
 	cyl(root, Vector3(0, 5.0, 0), 0.008, 1.2, metal)
 	lamp(root, "caged", Vector3(0, 4.4, 0), 0.0, Color(1.0, 0.82, 0.55), 1.2, 5.0, true)
+	overhead_end(root, oh)
 
 	# people: guests come in from either end of the alley; passers-by on the
 	# sidewalks and out on the road at the end
@@ -1415,9 +1453,11 @@ static func _build_marina(root: Node3D, amb) -> void:
 	for px2 in [-3.6, 3.6]:
 		cyl(root, Vector3(px2, 1.9, 0.0), 0.08, 3.8, wood)
 		amb.block_circle(Vector3(px2, 0, 0), 0.12)
+	var oh := overhead_begin(root)
 	box(root, Vector3(0, 3.85, 0), Vector3(7.6, 0.14, 0.18), wood)
 	for lx in [-1.1, 0.0, 1.1]:
 		lamp(root, "pendant", Vector3(lx, 3.78, 0.0), 0.0, Color(1.0, 0.8, 0.55), 1.0, 4.5)
+	overhead_end(root, oh)
 	# the restaurant building behind you: plaster wall, door, paintings, lanterns
 	box(root, Vector3(0, 1.8, 6.0), Vector3(22, 3.6, 0.3), plaster)
 	box(root, Vector3(0, 1.2, 5.84), Vector3(1.6, 2.4, 0.05), wood)

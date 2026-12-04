@@ -440,44 +440,151 @@ func _add_hat(it: Dictionary, worn: Dictionary) -> void:
 	_extras.append(root)
 	# centre of the skull, a little above and behind the eyes
 	root.position = Vector3(0.0, _eye.y + 0.062, _eye.z - 0.085)
-	var m: StandardMaterial3D = _mat(_item_color(it, worn), 0.85)
-	var shape: String = str(it.get("shape", "cap"))
-	if shape == "cap" or shape == "beanie":
-		var dome := SphereMesh.new()
-		dome.radius = 0.104 if shape == "cap" else 0.108
-		dome.height = dome.radius * (1.0 if shape == "cap" else 1.15)
-		dome.is_hemisphere = true
-		_shape(root, dome, m, Vector3.ZERO)
-		if shape == "cap":
+	var col: Color = _item_color(it, worn)
+	var m: StandardMaterial3D = _mat(col, 0.85)
+	match str(it.get("shape", "cap")):
+		"cap", "backcap":
+			var back: bool = str(it.get("shape")) == "backcap"
+			var dome := SphereMesh.new()
+			dome.radius = 0.104
+			dome.height = 0.104
+			dome.is_hemisphere = true
+			_shape(root, dome, m, Vector3.ZERO)
 			var brim := CylinderMesh.new()
 			brim.top_radius = 0.085
 			brim.bottom_radius = 0.085
 			brim.height = 0.008
-			var b: MeshInstance3D = _shape(root, brim, m, Vector3(0.0, 0.004, 0.10))
+			var b: MeshInstance3D = _shape(root, brim, m, Vector3(0.0, 0.004, -0.10 if back else 0.10))
 			b.scale = Vector3(1.0, 1.0, 1.1)
-		else:
+			var button := SphereMesh.new()
+			button.radius = 0.012
+			button.height = 0.012
+			_shape(root, button, m, Vector3(0.0, 0.104, 0.0))
+		"beanie":
+			var dome := SphereMesh.new()
+			dome.radius = 0.108
+			dome.height = 0.124
+			dome.is_hemisphere = true
+			_shape(root, dome, m, Vector3.ZERO)
 			var cuff := CylinderMesh.new()
 			cuff.top_radius = 0.110
 			cuff.bottom_radius = 0.110
 			cuff.height = 0.04
-			_shape(root, cuff, _mat(_item_color(it, worn).darkened(0.2), 0.9), Vector3(0.0, 0.012, 0.0))
-	else:
-		var wide: bool = shape == "cowboy"
-		var crown := CylinderMesh.new()
-		crown.top_radius = 0.092
-		crown.bottom_radius = 0.108
-		crown.height = 0.11 if wide else 0.095
-		_shape(root, crown, m, Vector3(0.0, 0.07, 0.0))
-		var brim := CylinderMesh.new()
-		brim.top_radius = 0.23 if wide else 0.165
-		brim.bottom_radius = brim.top_radius
-		brim.height = 0.008
-		_shape(root, brim, m, Vector3(0.0, 0.02, 0.0))
-		var band := CylinderMesh.new()
-		band.top_radius = 0.109
-		band.bottom_radius = 0.110
-		band.height = 0.02
-		_shape(root, band, _mat(Color(0.75, 0.6, 0.3) if wide else Color(0.3, 0.3, 0.33), 0.6), Vector3(0.0, 0.035, 0.0))
+			_shape(root, cuff, _mat(col.darkened(0.2), 0.9), Vector3(0.0, 0.012, 0.0))
+		"bucket":
+			var crown := CylinderMesh.new()
+			crown.top_radius = 0.088
+			crown.bottom_radius = 0.106
+			crown.height = 0.085
+			_shape(root, crown, m, Vector3(0.0, 0.045, 0.0))
+			var brim := CylinderMesh.new()
+			brim.top_radius = 0.110
+			brim.bottom_radius = 0.165
+			brim.height = 0.045
+			_shape(root, brim, m, Vector3(0.0, 0.0, 0.0))
+		"visor":
+			var band := TorusMesh.new()
+			band.inner_radius = 0.100
+			band.outer_radius = 0.112
+			_shape(root, band, _mat(Color(0.1, 0.1, 0.1), 0.6), Vector3(0.0, -0.005, 0.0))
+			var shade := CylinderMesh.new()
+			shade.top_radius = 0.09
+			shade.bottom_radius = 0.09
+			shade.height = 0.006
+			var green := _mat(Color(col.r, col.g, col.b, 0.6), 0.2)
+			var v: MeshInstance3D = _shape(root, shade, green, Vector3(0.0, 0.0, 0.11), Vector3(-12, 0, 0))
+			v.scale = Vector3(1.1, 1.0, 0.85)
+		"beret":
+			var puff := SphereMesh.new()
+			puff.radius = 0.125
+			puff.height = 0.25
+			var b: MeshInstance3D = _shape(root, puff, m, Vector3(0.018, 0.035, -0.01), Vector3(0, 0, -12))
+			b.scale = Vector3(1.0, 0.32, 1.0)
+			var stalk := CylinderMesh.new()
+			stalk.top_radius = 0.004
+			stalk.bottom_radius = 0.006
+			stalk.height = 0.02
+			_shape(root, stalk, m, Vector3(0.012, 0.075, -0.01))
+		"bowler":
+			var dome := SphereMesh.new()
+			dome.radius = 0.106
+			dome.height = 0.13
+			dome.is_hemisphere = true
+			_shape(root, dome, m, Vector3(0.0, 0.012, 0.0))
+			var brim := TorusMesh.new()
+			brim.inner_radius = 0.10
+			brim.outer_radius = 0.142
+			var br: MeshInstance3D = _shape(root, brim, m, Vector3(0.0, 0.014, 0.0))
+			br.scale = Vector3(1.0, 0.35, 1.05)
+			var band := CylinderMesh.new()
+			band.top_radius = 0.107
+			band.bottom_radius = 0.108
+			band.height = 0.018
+			_shape(root, band, _mat(Color(0.3, 0.3, 0.33), 0.6), Vector3(0.0, 0.026, 0.0))
+		"tophat":
+			var crown := CylinderMesh.new()
+			crown.top_radius = 0.098
+			crown.bottom_radius = 0.094
+			crown.height = 0.19
+			_shape(root, crown, m, Vector3(0.0, 0.11, 0.0))
+			var brim := CylinderMesh.new()
+			brim.top_radius = 0.155
+			brim.bottom_radius = 0.155
+			brim.height = 0.008
+			var br: MeshInstance3D = _shape(root, brim, m, Vector3(0.0, 0.018, 0.0))
+			br.scale = Vector3(0.95, 1.0, 1.05)
+			var band := CylinderMesh.new()
+			band.top_radius = 0.096
+			band.bottom_radius = 0.096
+			band.height = 0.03
+			_shape(root, band, _mat(Color(0.55, 0.08, 0.10), 0.5), Vector3(0.0, 0.04, 0.0))
+		"crown":
+			var gold := _mat(Color(1.0, 0.78, 0.25), 0.25, 0.55)
+			var ring := CylinderMesh.new()
+			ring.top_radius = 0.108
+			ring.bottom_radius = 0.104
+			ring.height = 0.05
+			_shape(root, ring, gold, Vector3(0.0, 0.03, 0.0))
+			var velvet := SphereMesh.new()
+			velvet.radius = 0.100
+			velvet.height = 0.11
+			velvet.is_hemisphere = true
+			_shape(root, velvet, _mat(Color(0.55, 0.06, 0.12), 0.8), Vector3(0.0, 0.03, 0.0))
+			var gem_cols := [Color(0.9, 0.1, 0.15), Color(0.1, 0.4, 1.0), Color(0.1, 0.8, 0.4)]
+			for k in range(8):
+				var a: float = TAU * k / 8.0
+				var spike := CylinderMesh.new()
+				spike.top_radius = 0.0
+				spike.bottom_radius = 0.022
+				spike.height = 0.05
+				spike.radial_segments = 4
+				_shape(root, spike, gold, Vector3(sin(a) * 0.104, 0.078, cos(a) * 0.104))
+				var gem := SphereMesh.new()
+				gem.radius = 0.009
+				gem.height = 0.018
+				var gm := _mat(gem_cols[k % 3], 0.05, 0.2)
+				gm.emission_enabled = true
+				gm.emission = gem_cols[k % 3]
+				gm.emission_energy_multiplier = 0.6
+				_shape(root, gem, gm, Vector3(sin(a) * 0.109, 0.03, cos(a) * 0.109))
+		_:
+			# fedora and cowboy: a crown with a band and a flat brim
+			var wide: bool = str(it.get("shape")) == "cowboy"
+			var crown := CylinderMesh.new()
+			crown.top_radius = 0.092
+			crown.bottom_radius = 0.108
+			crown.height = 0.11 if wide else 0.095
+			_shape(root, crown, m, Vector3(0.0, 0.07, 0.0))
+			var brim := CylinderMesh.new()
+			brim.top_radius = 0.23 if wide else 0.165
+			brim.bottom_radius = brim.top_radius
+			brim.height = 0.008
+			_shape(root, brim, m, Vector3(0.0, 0.02, 0.0))
+			var band := CylinderMesh.new()
+			band.top_radius = 0.109
+			band.bottom_radius = 0.110
+			band.height = 0.02
+			_shape(root, band, _mat(Color(0.75, 0.6, 0.3) if wide else Color(0.3, 0.3, 0.33), 0.6), Vector3(0.0, 0.035, 0.0))
 
 
 func _add_ring(it: Dictionary) -> void:

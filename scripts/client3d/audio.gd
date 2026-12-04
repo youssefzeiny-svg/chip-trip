@@ -20,9 +20,9 @@ const CROSSFADE := 3.0
 ## Venue index (same order as venues.gd) -> music files and ambience beds.
 ## Ambience entries: [file, volume in dB].
 const VENUES := [
-	{   # The Vault: pop/rap, a loud busy floor
-		"music": ["vault_1", "vault_2"],
-		"ambience": [["casino_floor", -4.0], ["crowd", -9.0]],
+	{   # The Vault: classy lounge jazz; no crowd recording, just chips at other tables
+		"music": ["vault_1", "vault_2", "vault_3"],
+		"ambience": [],
 		"accents": ["chips-handle", "chips-collide", "chips-stack", "card-slide"],
 	},
 	{   # Skyline Terrace: deep / minimal house, city hum and a bar
@@ -82,6 +82,8 @@ var _accents: Array = []
 var _accent_timer := 3.0
 var _cache: Dictionary = {}
 var _rng := RandomNumberGenerator.new()
+var _bus_target: Dictionary = {}   # bus name -> wanted level (0..1)
+var _bus_level: Dictionary = {}    # bus name -> level now; eases toward the target
 
 
 static func sfx(effect: String, volume_db: float = 0.0) -> void:
@@ -182,12 +184,30 @@ func _load_settings() -> void:
 	_apply_volumes()
 
 
-func _apply_volumes() -> void:
+## `instant` for the sliders and mute; going between the menus and a table
+## eases the music and crowd in instead of jumping up all at once.
+func _apply_volumes(instant: bool = true) -> void:
 	var menu_cut: float = 0.55 if _menu else 1.0
 	var on: float = 0.0 if muted else 1.0
-	_bus_volume("Music", music_volume * menu_cut * on)
-	_bus_volume("Ambience", ambience_volume * (0.0 if _menu else 1.0) * on)
-	_bus_volume("SFX", sfx_volume * on)
+	_bus_target["Music"] = music_volume * menu_cut * on
+	_bus_target["Ambience"] = ambience_volume * (0.0 if _menu else 1.0) * on
+	_bus_target["SFX"] = sfx_volume * on
+	for b in _bus_target.keys():
+		if instant or not _bus_level.has(b) or muted:
+			_bus_level[b] = _bus_target[b]
+			_bus_volume(b, _bus_level[b])
+
+
+func _ease_buses(delta: float) -> void:
+	for b in _bus_target.keys():
+		var cur: float = float(_bus_level.get(b, 0.0))
+		var want: float = float(_bus_target[b])
+		if is_equal_approx(cur, want):
+			continue
+		# fades up over about 2.5 s, down a little faster
+		cur = move_toward(cur, want, delta * (0.35 if want > cur else 0.8))
+		_bus_level[b] = cur
+		_bus_volume(b, cur)
 
 
 func _bus_volume(bus_name: String, linear: float) -> void:
@@ -229,7 +249,7 @@ func menu(on: bool) -> void:
 	if on == _menu:
 		return
 	_menu = on
-	_apply_volumes()
+	_apply_volumes(false)
 	if on:
 		_start_playlist(MENU_MUSIC)
 	elif _venue >= 0:
@@ -276,6 +296,7 @@ func _crossfade_to(stem: String) -> void:
 
 
 func _process(delta: float) -> void:
+	_ease_buses(delta)
 	# crossfade: new track up, old track down
 	if _fade > 0.0:
 		_fade = maxf(0.0, _fade - delta)

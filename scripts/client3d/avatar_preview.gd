@@ -5,12 +5,19 @@ extends SubViewportContainer
 ## character around.
 
 const Avatar = preload("res://scripts/client3d/avatar.gd")
+const Wardrobe = preload("res://scripts/shared/wardrobe.gd")
+const TableProps = preload("res://scripts/client3d/table_props.gd")
+const SIDE_TABLE := Vector3(0.62, 0.0, 0.25)     # a little round table beside the character
+const SIDE_TOP := 0.72
 
 var _viewport: SubViewport
 var _avatar
 var _pivot: Node3D
 var _camera: Camera3D
 var _dragging := false
+var _side: Node3D                 # the side table, shown when a drink or table item is out
+var _props: Node3D
+var _props_key := ""
 
 
 func _init() -> void:
@@ -58,10 +65,62 @@ func _ready() -> void:
 	_pivot.add_child(_avatar)
 	_pivot.rotation_degrees.y = -18.0
 
+	_side = Node3D.new()
+	_side.position = SIDE_TABLE
+	_side.visible = false
+	_viewport.add_child(_side)
+	var wood := StandardMaterial3D.new()
+	wood.albedo_color = Color(0.30, 0.17, 0.09)
+	wood.roughness = 0.4
+	var felt := StandardMaterial3D.new()
+	felt.albedo_color = Color(0.08, 0.36, 0.20)
+	felt.roughness = 0.95
+	for part in [[0.24, 0.03, SIDE_TOP - 0.015, felt], [0.03, SIDE_TOP - 0.03, (SIDE_TOP - 0.03) * 0.5, wood], [0.14, 0.02, 0.01, wood]]:
+		var c := CylinderMesh.new()
+		c.top_radius = part[0]
+		c.bottom_radius = part[0]
+		c.height = part[1]
+		var mi := MeshInstance3D.new()
+		mi.mesh = c
+		mi.material_override = part[3]
+		mi.position.y = part[2]
+		_side.add_child(mi)
+	_props = Node3D.new()
+	_props.position.y = SIDE_TOP
+	_side.add_child(_props)
+
 
 func show_look(look: Dictionary, equipped: Dictionary) -> void:
 	if _avatar != null:
 		_avatar.set_look(look, equipped)
+	_show_props(equipped)
+
+
+## The drink and table item (if any) on the side table.
+func _show_props(equipped: Dictionary) -> void:
+	if _props == null:
+		return
+	var ids: Array = []
+	for slot in Wardrobe.TABLE_SLOTS:
+		if equipped.has(slot):
+			ids.append(str(Wardrobe.item(str(equipped[slot]["id"])).get("prop", "")))
+		else:
+			ids.append("")
+	var key: String = ",".join(ids)
+	if key == _props_key:
+		return
+	_props_key = key
+	for c in _props.get_children():
+		c.queue_free()
+	_side.visible = key != ","
+	var spots := [Vector3(-0.06, 0, 0.07), Vector3(0.03, 0, -0.08)]
+	for i in range(ids.size()):
+		if ids[i] == "":
+			continue
+		var n: Node3D = TableProps.build(ids[i])
+		n.position = spots[i]
+		n.rotation_degrees.y = -20.0
+		_props.add_child(n)
 
 
 ## Point the camera at the part being dressed: "body", "head", "feet" or "hand".
@@ -75,6 +134,9 @@ func frame(part: String) -> void:
 	match part:
 		"head":
 			_camera.look_at_from_position(Vector3(0, 1.62, 1.45), Vector3(0, 1.62, 0), Vector3.UP)
+		"prop":
+			var top: Vector3 = SIDE_TABLE + Vector3(0, SIDE_TOP + 0.06, 0)
+			_camera.look_at_from_position(top + Vector3(0.0, 0.42, 1.05), top + Vector3(0.0, 0.04, 0.0), Vector3.UP)
 		"feet":
 			_camera.look_at_from_position(Vector3(0, 0.75, 2.4), Vector3(0, 0.35, 0), Vector3.UP)
 		"hand":

@@ -6,19 +6,21 @@ extends Node3D
 ##   V   cycle the view presets (Seat, Table, Top),   R   reset
 ## UI buttons call set_preset(). It only reads UNHANDLED input, so dragging on a
 ## button or slider never moves the camera.
+## Turning is a full 360 degrees. set_bounds() gives the room it must stay in:
+## near a wall or the ceiling the camera simply comes in closer to the table.
 
 const TARGET := Vector3(0.0, 0.62, 0.15)
 const MIN_PITCH := 12.0
 const MAX_PITCH := 88.0
 const MIN_DIST := 2.2
 const MAX_DIST := 9.0
-const MAX_YAW := 110.0
+const WALL_GAP := 0.25           # how close the camera may come to a wall or ceiling
 
 # name, yaw (deg), pitch (deg), distance (m)
 const PRESETS := [
 	["Seat", 0.0, 36.0, 5.0],
 	["Table", 0.0, 26.0, 3.7],
-	["Top", 0.0, 82.0, 5.6],
+	["Top", 0.0, 86.0, 5.2],
 ]
 
 var camera: Camera3D
@@ -32,6 +34,8 @@ var _goal_pitch := 36.0
 var _goal_dist := 5.0
 var _preset := 0
 var _dragging := false
+var _box_min := Vector3(-1000, -1000, -1000)
+var _box_max := Vector3(1000, 1000, 1000)
 
 
 func _init() -> void:
@@ -47,10 +51,23 @@ func _ready() -> void:
 	set_preset(0, true)
 
 
+## The room the camera has to stay inside (a box in world space).
+func set_bounds(box_min: Vector3, box_max: Vector3) -> void:
+	_box_min = box_min
+	_box_max = box_max
+	_apply()
+
+
+## How high the camera is looking down from (degrees, 90 = straight down).
+func pitch() -> float:
+	return _pitch
+
+
 func set_preset(index: int, instant: bool = false) -> void:
 	_preset = posmod(index, PRESETS.size())
 	var p: Array = PRESETS[_preset]
-	_goal_yaw = float(p[1])
+	# turning is unlimited, so go to the nearest matching angle, not back round
+	_goal_yaw = float(p[1]) + 360.0 * roundf((_goal_yaw - float(p[1])) / 360.0)
 	_goal_pitch = float(p[2])
 	_goal_dist = float(p[3])
 	if instant:
@@ -87,15 +104,33 @@ func _process(delta: float) -> void:
 func _apply() -> void:
 	var yaw: float = deg_to_rad(_yaw)
 	var pitch: float = deg_to_rad(_pitch)
-	var offset := Vector3(
+	var dir := Vector3(
 		sin(yaw) * cos(pitch),
 		sin(pitch),
-		cos(yaw) * cos(pitch)) * _dist
-	camera.look_at_from_position(TARGET + offset, TARGET, Vector3.UP)
+		cos(yaw) * cos(pitch))
+	var dist: float = minf(_dist, _room_left(dir))
+	var up := Vector3.UP
+	if _pitch > 80.0:
+		# looking (almost) straight down: keep "up" on screen pointing across the table
+		up = Vector3(-sin(yaw), 0.0, -cos(yaw))
+	camera.look_at_from_position(TARGET + dir * dist, TARGET, up)
+
+
+## How far the camera can go from the table in this direction before it
+## would leave the room.
+func _room_left(dir: Vector3) -> float:
+	var t := 1000.0
+	for axis in range(3):
+		var d: float = dir[axis]
+		if absf(d) < 0.0001:
+			continue
+		var wall: float = (_box_max[axis] - WALL_GAP) if d > 0.0 else (_box_min[axis] + WALL_GAP)
+		t = minf(t, (wall - TARGET[axis]) / d)
+	return maxf(t, 0.8)
 
 
 func _orbit(dx: float, dy: float) -> void:
-	_goal_yaw = clampf(_goal_yaw - dx, -MAX_YAW, MAX_YAW)
+	_goal_yaw -= dx
 	_goal_pitch = clampf(_goal_pitch + dy, MIN_PITCH, MAX_PITCH)
 
 

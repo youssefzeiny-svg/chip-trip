@@ -1,7 +1,7 @@
 extends HBoxContainer
 ## The character and wardrobe screen: a 3D preview on the left, choices on the
 ## right. Two modes:
-##   "create"   - first login: pick guy or girl, skin, hair. One "Continue" button.
+##   "create"   - first login: pick guy or girl, colour, hair. One "Continue" button.
 ##   "wardrobe" - the same body choices plus the clothes shop, with tabs.
 ##
 ## It decides nothing: trying something on only changes the preview. Buying,
@@ -19,7 +19,8 @@ const AvatarPreview = preload("res://scripts/client3d/avatar_preview.gd")
 const GOLD := Color(1.0, 0.84, 0.35)
 const SOFT := Color(0.75, 0.8, 0.9)
 const RED := Color(1.0, 0.45, 0.4)
-const CAMERA_FOR := {"top": "body", "bottom": "body", "shoes": "feet", "glasses": "head", "hat": "head", "ring": "hand"}
+const CAMERA_FOR := {"top": "body", "bottom": "body", "shoes": "feet", "glasses": "head", "hat": "head", "ring": "hand",
+	"drink": "prop", "table": "prop"}
 
 var mode := "wardrobe"
 
@@ -32,7 +33,7 @@ var _picked_color := -1
 
 var _title: Label
 var _chips: Label
-var _tabs: HBoxContainer
+var _tabs: HFlowContainer
 var _tab_buttons: Dictionary = {}
 var _body_page: VBoxContainer
 var _shop_page: VBoxContainer
@@ -69,8 +70,9 @@ func _ready() -> void:
 	_chips = _label("", 20, GOLD)
 	head.add_child(_chips)
 
-	_tabs = HBoxContainer.new()
-	_tabs.add_theme_constant_override("separation", 4)
+	_tabs = HFlowContainer.new()        # two rows: there are more tabs than fit in one
+	_tabs.add_theme_constant_override("h_separation", 4)
+	_tabs.add_theme_constant_override("v_separation", 4)
 	col.add_child(_tabs)
 	_add_tab("body", "Body")
 	for slot in Wardrobe.SLOTS:
@@ -173,7 +175,7 @@ func _build_body_page(col: VBoxContainer) -> void:
 		who.add_child(b)
 		_body_buttons[id] = b
 
-	_body_page.add_child(_label("Skin", 15, SOFT))
+	_body_page.add_child(_label("Color", 15, SOFT))
 	var skins := HBoxContainer.new()
 	skins.add_theme_constant_override("separation", 8)
 	_body_page.add_child(skins)
@@ -221,9 +223,14 @@ func _build_shop_page(col: VBoxContainer) -> void:
 	_shop_page = VBoxContainer.new()
 	_shop_page.add_theme_constant_override("separation", 8)
 	col.add_child(_shop_page)
+	var scroll := ScrollContainer.new()
+	scroll.custom_minimum_size = Vector2(0, 280)
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_shop_page.add_child(scroll)
 	_item_list = VBoxContainer.new()
 	_item_list.add_theme_constant_override("separation", 6)
-	_shop_page.add_child(_item_list)
+	_item_list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	scroll.add_child(_item_list)
 	_swatches = HFlowContainer.new()
 	_swatches.add_theme_constant_override("h_separation", 8)
 	_swatches.add_theme_constant_override("v_separation", 8)
@@ -357,7 +364,7 @@ func _refresh_shop() -> void:
 		var id: String = it["id"]
 		var state: String = "%s chips" % _commas(int(it["price"]))
 		if _owned().has(id):
-			state = "Wearing" if id == worn_id else "Owned"
+			state = (_words()["on"] if id == worn_id else "Owned")
 		elif level < int(it["level"]):
 			state = "Level %d" % int(it["level"])
 		var b := _button("", 44)
@@ -386,6 +393,7 @@ func _refresh_shop() -> void:
 		c.queue_free()
 	var it: Dictionary = Wardrobe.item(_picked)
 	_take_off.visible = worn_id != ""
+	_take_off.text = _words()["off"]
 	if it.is_empty():
 		_detail.text = "Pick something to try it on."
 		_action.visible = false
@@ -403,7 +411,7 @@ func _refresh_shop() -> void:
 	var owned: bool = _owned().has(_picked)
 	if owned:
 		var same: bool = _picked == worn_id and Wardrobe.color_index(it, _picked_color) == int(_worn()[_tab]["color"])
-		_action.text = "Wearing" if same else "Wear"
+		_action.text = _words()["on"] if same else _words()["use"]
 		_action.disabled = same
 		_detail.text = "You own this." + ("  Pick any colour." if bool(it.get("colors", false)) else "")
 	elif level < int(it["level"]):
@@ -416,7 +424,15 @@ func _refresh_shop() -> void:
 		_detail.text = "It costs %s and you have %s." % [_commas(int(it["price"])), _commas(chips)]
 	else:
 		_action.text = "Buy for %s chips" % _commas(int(it["price"]))
-		_detail.text = "Buying puts it straight on." + ("  You can change its colour later for free." if bool(it.get("colors", false)) else "")
+		_detail.text = _words()["buy"] + ("  You can change its colour later for free." if bool(it.get("colors", false)) else "")
+
+
+## Clothes are worn; drinks and table items sit on the table in front of you.
+func _words() -> Dictionary:
+	if Wardrobe.TABLE_SLOTS.has(_tab):
+		return {"on": "On your table", "use": "Put on the table", "off": "Remove",
+			"buy": "Buying puts it on the table in front of you."}
+	return {"on": "Wearing", "use": "Wear", "off": "Take off", "buy": "Buying puts it straight on."}
 
 
 func _pick(id: String) -> void:

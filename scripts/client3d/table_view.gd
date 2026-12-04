@@ -24,6 +24,7 @@ const Overlay = preload("res://scripts/client3d/overlay.gd")
 const HandEvaluator = preload("res://scripts/engine/hand_evaluator.gd")
 const Avatar = preload("res://scripts/client3d/avatar.gd")
 const Wardrobe = preload("res://scripts/shared/wardrobe.gd")
+const TableProps = preload("res://scripts/client3d/table_props.gd")
 const FeltShader = preload("res://scripts/client3d/felt.gdshader")
 const Audio = preload("res://scripts/client3d/audio.gd")
 const GameOptions = preload("res://scripts/shared/game_options.gd")
@@ -36,6 +37,8 @@ const SEAT_R := Vector2(2.45, 1.62)    # where chairs/players stand (x, z radii 
 const HOLE_R := Vector2(1.30, 0.74)    # where each player's hole cards lie
 const BET_R := Vector2(0.92, 0.50)     # where each player's current bet sits
 const BTN_R := Vector2(1.20, 0.66)     # dealer button
+const PROP_R := Vector2(1.40, 0.80)    # a player's drink and table item, either side of their cards
+const PROP_SIDE := 0.36                # how far left/right of the cards (metres)
 const BOARD_Z := -0.12
 const BOARD_X0 := -0.60
 const BOARD_DX := 0.30
@@ -61,6 +64,8 @@ var _shown_preset := -1
 var _pot_total := 0
 var _ui
 var _venue_root: Node3D
+var _self_hidden := false       # your own body, hidden while the camera is right behind it
+var _overhead_hidden := false    # lamps over the table, hidden while looking down past them
 var _table_root: Node3D
 var _seat_root: Node3D
 var _card_root: Node3D
@@ -120,6 +125,43 @@ func _process(delta: float) -> void:
 		_shown_preset = _rig.preset_index()
 		_ui.select_view(_shown_preset)
 	_update_overlay()
+	_update_overhead()
+	_update_self()
+
+
+## Your own character sits at the table like everyone else and stays in view
+## as you move the camera round. It steps aside only when the camera is right
+## behind your head (zoomed in close), where it would fill the screen.
+func _update_self() -> void:
+	if _you < 0 or _you >= _seats.size():
+		return
+	var seat: Vector3 = (_seats[_you]["root"] as Node3D).global_position
+	var cam: Vector3 = _camera.global_position
+	var to_seat := Vector2(seat.x, seat.z)
+	var to_cam := Vector2(cam.x, cam.z)
+	var head: Vector3 = seat + Vector3(0.0, 1.25, 0.0)
+	var behind: bool = cam.distance_to(head) < 2.4 and to_cam.length() > 0.5 \
+			and absf(rad_to_deg(to_seat.angle_to(to_cam))) < 50.0
+	if behind == _self_hidden:
+		return
+	_self_hidden = behind
+	var occupied: bool = _state.has("seats") and bool(_state["seats"][_you]["occupied"])
+	_seats[_you]["avatar"].visible = occupied and not behind
+
+
+## From above, the lamps hanging over the table would cover the cards: hide
+## them (their light stays on) while the camera looks down from above them.
+func _update_overhead() -> void:
+	var v: Dictionary = Venues.VENUES[venue_index]
+	var hide: bool = _rig.pitch() > 50.0 and _camera.global_position.y > float(v.get("overhead_y", 99.0))
+	if hide == _overhead_hidden:
+		return
+	_overhead_hidden = hide
+	if _venue_root == null:
+		return
+	for n in get_tree().get_nodes_in_group("overhead"):
+		if n is Node3D and _venue_root.is_ancestor_of(n):
+			(n as Node3D).visible = not hide
 
 
 ## Put the 2D nameplates, bet amounts and pot on top of their 3D positions.
@@ -145,10 +187,9 @@ func _update_overlay() -> void:
 		var hp: Array = _project(d["head"])
 		_overlay.place_plate(i, hp[0], hp[1] and i != _you)
 		_overlay.set_timer(i, frac if i == acting else -1.0)
-		var bp: Array = _project(d["bet"].position + Vector3(0.0, 0.03, 0.0))
-		_overlay.set_bet(i, int(d["bet_shown"]), bp[0] + Vector2(0.0, 20.0), bp[1])
-	var pp: Array = _project(POT_POS + Vector3(0.0, 0.03, 0.0))
-	_overlay.set_pot(_pot_total, pp[0] + Vector2(0.0, 26.0), pp[1])
+		var bp: Array = hp if i != _you else _project(d["head"] - Vector3(0.0, 0.45, 0.0))
+		_overlay.set_bet(i, int(d["bet_shown"]), bp[0], bp[1])
+	_overlay.set_pot(_pot_total)
 
 
 ## [screen position, is it in front of the camera and on screen]
@@ -180,6 +221,9 @@ func set_venue(index: int) -> void:
 	_venue_root.name = "Venue"
 	add_child(_venue_root)
 	Venues.build(venue_index, _venue_root)
+	var vd: Dictionary = Venues.VENUES[venue_index]
+	_rig.set_bounds(vd.get("cam_min", Vector3(-1000, -1000, -1000)), vd.get("cam_max", Vector3(1000, 1000, 1000)))
+	_overhead_hidden = false
 	_build_table()
 	_apply_quality_to_scene()
 	# re-draw whatever is currently happening, in the new surroundings
@@ -645,7 +689,13 @@ func _build_seats() -> void:
 		stop.visible = false
 		root.add_child(stop)
 
+		# their drink and table item from the wardrobe, on the felt in front of them
+		var props := Node3D.new()
+		_seat_root.add_child(props)
+		props.visible = false
+
 		_seats.append({
+			"props": props, "props_key": "",
 			"stop": stop, "sitout_deadline": 0,
 			"root": root, "avatar": avatar, "look_key": "",
 			"head": pos + Vector3(0.0, 2.0, 0.0),
@@ -656,6 +706,33 @@ func _build_seats() -> void:
 
 
 # ====================================================================== state -> visuals
+
+## Put a player's drink (to one side of their cards) and table item (the other
+## side) on the felt. Rebuilt only when what they have out changes.
+func _place_props(i: int, outfit: Dictionary) -> void:
+	var d: Dictionary = _seats[i]
+	var ids: Array = []
+	for slot in Wardrobe.TABLE_SLOTS:
+		var e: Variant = outfit.get(slot, null)
+		ids.append(str(Wardrobe.item(str(e.get("id", ""))).get("prop", "")) if typeof(e) == TYPE_DICTIONARY else "")
+	var key: String = ",".join(ids)
+	if key == d["props_key"]:
+		return
+	d["props_key"] = key
+	var holder: Node3D = d["props"]
+	for c in holder.get_children():
+		c.queue_free()
+	var base: Vector3 = _on_ellipse(i, PROP_R, TABLE_Y + 0.002)
+	var side: Vector3 = _tangent(i, PROP_R)
+	var facing: float = atan2(-base.x, -base.z) + PI      # +Z of the prop points at its owner
+	for k in range(ids.size()):
+		if ids[k] == "":
+			continue
+		var n: Node3D = TableProps.build(ids[k])
+		holder.add_child(n)
+		n.position = base + side * (PROP_SIDE if k == 0 else -PROP_SIDE)
+		n.rotation.y = facing + (0.3 if k == 0 else -0.4)
+
 
 var _last_actions: Dictionary = {}
 
@@ -675,8 +752,7 @@ func _update_seats(state: Dictionary) -> void:
 		var sv: Dictionary = seats_arr[i]
 		var d: Dictionary = _seats[i]
 		var occupied: bool = sv["occupied"]
-		# your own body is hidden: you look over your own shoulder at the table
-		d["avatar"].visible = occupied and i != _you
+		d["avatar"].visible = occupied and not (i == _you and _self_hidden)
 		d["ring"].visible = occupied and i == to_act
 		var folded: bool = sv["folded"]
 		if occupied:
@@ -694,6 +770,8 @@ func _update_seats(state: Dictionary) -> void:
 				d["avatar"].set_look(look, outfit)
 				d["avatar"].position.y = d["avatar"].seated_offset(0.50)
 			d["avatar"].set_dim(1.0 if folded else 0.0)
+			_place_props(i, outfit)
+		d["props"].visible = occupied
 		var out: bool = occupied and bool(sv["sitting_out"])
 		d["stop"].visible = out and i != _you
 		d["sitout_deadline"] = 0
@@ -731,8 +809,15 @@ func _demo_look(seat: int, player_name: String) -> Dictionary:
 	}
 	if (h / 17) % 3 == 0:
 		outfit["glasses"] = {"id": ["glasses", "shades", "aviators"][(h / 19) % 3], "color": -1}
-	if (h / 23) % 3 == 0:
-		outfit["hat"] = {"id": ["cap", "beanie", "fedora", "cowboy"][(h / 29) % 4], "color": (h / 31) % Wardrobe.PALETTE.size()}
+	if (h / 23) % 3 != 0:
+		var hats: Array = Wardrobe.items_in("hat")
+		outfit["hat"] = {"id": hats[(h / 29) % hats.size()]["id"], "color": (h / 31) % Wardrobe.PALETTE.size()}
+	if (h / 37) % 3 != 0:
+		var drinks: Array = Wardrobe.items_in("drink")
+		outfit["drink"] = {"id": drinks[(h / 41) % drinks.size()]["id"], "color": -1}
+	if (h / 43) % 2 == 0:
+		var things: Array = Wardrobe.items_in("table")
+		outfit["table"] = {"id": things[(h / 47) % things.size()]["id"], "color": -1}
 	return {"look": look, "equipped": outfit}
 
 
