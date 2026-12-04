@@ -1,8 +1,5 @@
 # Poker server (Godot 4) — engine + authoritative multiplayer server
 
-> **Out of date.** This README describes the first, pre-3D version. The current
-> run commands, flags and status are in `CLAUDE.md` in this folder.
-
 No-limit Texas Hold'em, play-money, multiple tables with different blinds.
 Needs **Godot 4.2 or newer** (standard build, no .NET needed).
 
@@ -48,8 +45,7 @@ godot --path . -- --name=Bob
 ```
 (Use the full path to the Godot executable if `godot` is not on your PATH.)
 
-Or inside the editor: **Debug > Customize Run Instances**, enable multiple
-instances, and give each a launch argument (`--server`, `--name=Alice`,
+ (`--server`, `--name=Alice`,
 `--name=Bob`), then press Play.
 
 In each client window, type:
@@ -130,6 +126,4 @@ The 3D side only *displays* state and *sends requests*; it never decides rules.
 ## Honest status
 The engine algorithms were first written and fuzz-tested in Python
 (`tools/test_ref.py`: 16,000+ random hands, chip conservation, side pots,
-heads-up order, incomplete raises). The GDScript is a line-by-line port, but it
-was written without a Godot install to run it, so run `tests/engine_test.gd`
-first and send me any error text; fixes are usually one-liners.
+heads-up order, incomplete raises).
