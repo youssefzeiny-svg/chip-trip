@@ -17,6 +17,42 @@ const STAKES := [
 
 ## Quick reactions at the table (sent by number, shown as a bubble).
 const EMOTES := ["Nice hand!", "GG", "Good luck", "Wow!", "Haha", "Ouch", "Hurry up", "Thanks"]
+## Body emotes everyone at the table sees: [gesture (pose_layer.gd), button text, chat line].
+## Sent as an index, so only ever add to the end. "staredown" needs a target seat.
+const GESTURES := [
+	["wave", "Wave", "waves"],
+	["thumbs_up", "Thumbs up", "gives a thumbs up"],
+	["thumbs_down", "Thumbs down", "gives a thumbs down"],
+	["clap", "Clap", "claps"],
+	["dance", "Happy dance", "does a happy dance"],
+	["cutthroat", "Cut-throat", "draws a thumb across the throat"],
+	["staredown", "Staredown", "stares down"],
+	["chip_shuffle", "Chip shuffle", "riffles some chips"],
+	# motion-captured clips (ids start with mx_, see assets/mixamo)
+	["mx_sitting_fist_pump", "Fist pump", "pumps a fist"],
+	["mx_sitting_and_pointing", "Point", "points across the table"],
+	["mx_chicken_dance", "Chicken dance", "stands up and does the chicken dance"],
+	["mx_sitting_disapproval", "Disapprove", "shakes their head"],
+	["mx_sitting_clap", "Applaud", "applauds"],
+	["sigh", "Sigh", "sighs"],
+]
+## The emote wheel, clockwise from the top: [GESTURES index, mood]. Moods give
+## the wedge its colour. Left OUT on purpose (they play by themselves): the
+## sitting idles, "Sitting Disbelief" (when the river beats you) and the
+## standing clap (when you are the favourite on the turn).
+const WHEEL := [
+	[0, "neutral"],    # wave
+	[1, "happy"],      # thumbs up
+	[12, "happy"],     # applaud
+	[8, "happy"],      # fist pump
+	[10, "funny"],     # chicken dance
+	[9, "funny"],      # point
+	[7, "funny"],      # chip shuffle
+	[5, "mean"],       # cut-throat
+	[2, "mean"],       # thumbs down
+	[11, "sad"],       # disapprove
+	[13, "sad"],       # sigh
+]
 const CHAT_MAX := 120          # characters per chat message
 ## Invite codes: no 0/O or 1/I/L, so they are easy to read out loud.
 const CODE_LETTERS := "ABCDEFGHJKMNPQRSTUVWXYZ23456789"

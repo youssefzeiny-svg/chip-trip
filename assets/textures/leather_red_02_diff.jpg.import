@@ -15,7 +15,7 @@ dest_files=["res://.godot/imported/leather_red_02_diff.jpg-eb9334c28c0ddfda9b397
 
 [params]
 
-compress/mode=0
+compress/mode=1
 compress/high_quality=false
 compress/lossy_quality=0.7
 compress/uastc_level=0

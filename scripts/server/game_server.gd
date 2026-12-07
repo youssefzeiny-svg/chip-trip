@@ -12,7 +12,10 @@ const Wardrobe = preload("res://scripts/shared/wardrobe.gd")
 
 const TURN_SECONDS := 25
 const FIRST_HAND_DELAY_MS := 2000
-const NEXT_HAND_DELAY_MS := 5000
+## Time between hands: the pot is pushed and raked in, losers may show cards.
+const NEXT_HAND_DELAY_MS := 6500
+## After an all-in showdown: cards face up, the board run out a card at a time.
+const ALL_IN_HAND_DELAY_MS := 16500
 const SAVE_EVERY_MS := 1000      # how often changed accounts are written to disk
 const MAX_AUTH_FAILURES := 8     # failed logins on one connection before it is dropped
 const IDLE_HANDS := 2           # hands in a row with no input before a player is sat out
@@ -352,6 +355,33 @@ func on_equip(peer: int, slot: String, id: String, color: int) -> void:
 	_appearance_changed(peer)
 
 
+## The player sat down for a story match (played on their own device).
+func on_story_start(peer: int, level: int) -> void:
+	if not players.has(peer):
+		return
+	store.story_start(players[peer]["key"], level, _now())
+	store.save_if_dirty()
+
+
+## The player finished a story match. A first win pays out chips and items.
+func on_story_result(peer: int, level: int, won: bool) -> void:
+	if not players.has(peer):
+		return
+	var res: Dictionary = store.story_result(players[peer]["key"], level, won, _now())
+	store.save_if_dirty()
+	if not res["ok"]:
+		_error(peer, res["error"])
+	_send_profile(peer)             # also undoes the client's guess if it was refused
+
+
+## Volume and graphics settings, saved with the account.
+func on_save_settings(peer: int, settings: Dictionary) -> void:
+	if not players.has(peer):
+		return
+	store.save_settings(players[peer]["key"], settings)
+	store.save_if_dirty()
+
+
 func _appearance_changed(peer: int) -> void:
 	store.save_if_dirty()
 	_send_profile(peer)
@@ -543,6 +573,43 @@ func on_emote(peer: int, index: int) -> void:
 		net.rpc_emote_msg.rpc_id(p, seat, index)
 
 
+## A body emote (wave, clap, staredown ...). Everyone at the table sees it at
+## the same moment. Shares the chat speed limit, so nobody can spam it.
+func on_gesture(peer: int, index: int, target: int) -> void:
+	var room = _room_of(peer)
+	if room == null or index < 0 or index >= GameOptions.GESTURES.size():
+		return
+	var seat: int = room.peer_seat[peer]
+	if target < -1 or target >= room.table.seats.size() or target == seat:
+		target = -1
+	if str(GameOptions.GESTURES[index][0]) == "staredown" and target < 0:
+		return
+	if not _may_talk(peer, room):
+		return
+	for p in room.peer_seat.keys():
+		net.rpc_gesture_msg.rpc_id(p, seat, index, target)
+
+
+## After a hand: a player turns over one or both of their mucked cards
+## (which: 1 = first, 2 = second, 3 = both). Everyone at the table sees them.
+func on_show_cards(peer: int, which: int) -> void:
+	var room = _room_of(peer)
+	if room == null or which < 1 or which > 3:
+		return
+	var seat: int = room.peer_seat[peer]
+	var pick: Array = []
+	if which & 1:
+		pick.append(0)
+	if which & 2:
+		pick.append(1)
+	var res: Dictionary = room.table.show_cards(seat, pick)
+	if not res["ok"]:
+		_error(peer, res["error"])
+		return
+	for p in room.peer_seat.keys():
+		net.rpc_cards_shown.rpc_id(p, seat, res["cards"])
+
+
 func _open_room(seats: int, venue: int, stakes: int):
 	var cfg: Dictionary = GameOptions.STAKES[stakes]
 	var room := Room.new()
@@ -672,6 +739,8 @@ func _after_change(room) -> void:
 			_send_state(room)
 		if room.next_hand_ms == 0 and t.can_start():
 			var delay: int = NEXT_HAND_DELAY_MS if t.hand_id > 0 else FIRST_HAND_DELAY_MS
+			if bool(t.result.get("all_in", false)):
+				delay = ALL_IN_HAND_DELAY_MS     # the board is run out slowly, players stand up
 			room.next_hand_ms = Time.get_ticks_msec() + delay
 	else:
 		# a disconnected player's turn: check if free, otherwise fold, at once
@@ -722,7 +791,7 @@ func _finish_hand(room) -> void:
 			continue
 		var hs = t.seats[seat]
 		var after: int = cashed.get(seat, hs.stack)
-		var hand_name: String = str(res["hands"].get(seat, ""))
+		var hand_name: String = str(t.last_hands.get(seat, ""))
 		var how := "showdown" if hand_name != "" else ""
 		if won_by.has(seat) and bool(res["uncontested"]):
 			how = "everyone folded"

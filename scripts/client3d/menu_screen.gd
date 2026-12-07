@@ -19,6 +19,7 @@ signal equip_requested(slot: String, id: String, color: int)
 signal daily_pressed
 signal logout_pressed
 signal retry_pressed
+signal story_requested(level: int)
 
 const GameOptions = preload("res://scripts/shared/game_options.gd")
 const Venues = preload("res://scripts/client3d/venues.gd")
@@ -26,6 +27,8 @@ const WardrobePanel = preload("res://scripts/client3d/wardrobe_panel.gd")
 const SoundSettings = preload("res://scripts/client3d/sound_settings.gd")
 const Card2D = preload("res://scripts/client3d/card_2d.gd")
 const Credits = preload("res://scripts/client3d/credits.gd")
+const Story = preload("res://scripts/shared/story.gd")
+const PokerBot = preload("res://scripts/engine/poker_bot.gd")
 
 const GOLD := Color(1.0, 0.84, 0.35)
 const SOFT := Color(0.75, 0.8, 0.9)
@@ -94,6 +97,11 @@ var _buyin_range: Label
 var _buyin_summary: Label
 var _buyin_msg: Label
 var _find_btn: Button
+var _story_root: Control
+var _story_cards: VBoxContainer   # rebuilt each time the page opens (progress changes)
+var _story_row: HBoxContainer
+var _story_msg: Label
+var _story_last_msg: Array = ["", true]
 
 
 func _ready() -> void:
@@ -139,6 +147,11 @@ func _ready() -> void:
 	_play_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_play_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_play_root.visible = false
+	_story_root = Control.new()
+	root.add_child(_story_root)
+	_story_root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_story_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_story_root.visible = false
 
 	var panel := PanelContainer.new()
 	var sb := StyleBoxFlat.new()
@@ -168,6 +181,7 @@ func _ready() -> void:
 	_build_welcome(_new_page(col, "welcome"))
 	_build_lobby(_new_page(col, "lobby"))
 	_build_play(_play_root)
+	_build_story(_story_root)
 	_build_wardrobe(_new_page(col, "wardrobe"))
 	_build_settings(_new_page(col, "settings"))
 	_build_friends(_new_page(col, "friends"))
@@ -349,6 +363,10 @@ func _build_lobby(page: VBoxContainer) -> void:
 		_private = false
 		_show("play"))
 	page.add_child(_play)
+	var story_btn := _button("Story mode  ·  beat the bosses", 48)
+	story_btn.add_theme_font_size_override("font_size", 19)
+	story_btn.pressed.connect(func(): show_story())
+	page.add_child(story_btn)
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.add_theme_constant_override("h_separation", 10)
@@ -833,10 +851,12 @@ func _show(page_name: String) -> void:
 	_page = page_name
 	for key in _pages.keys():
 		(_pages[key] as Control).visible = key == page_name
-	# game select is its own full-screen page; everything else sits in the panel
-	_center.visible = page_name != "play"
+	# game select and story mode are full-screen pages; everything else sits in the panel
+	var full: bool = page_name == "play" or page_name == "story"
+	_center.visible = not full
 	_play_root.visible = page_name == "play"
-	_watermark.visible = page_name != "play"
+	_story_root.visible = page_name == "story"
+	_watermark.visible = not full
 	if page_name == "play":
 		_enter_buyin()
 	if page_name == "settings" and _settings != null:
@@ -924,6 +944,8 @@ func update_profile(profile: Dictionary) -> void:
 		(n as Label).text = "Daily reward claimed (day %d in a row). Come back tomorrow." % int(profile.get("streak", 0))
 	if _page == "play":
 		_enter_buyin()
+	if _page == "story" and visible:
+		show_story(str(_story_last_msg[0]), bool(_story_last_msg[1]))   # the server's word on progress
 
 
 ## {"online": int, "playing": int, "tables": int} from the server.
@@ -1059,3 +1081,133 @@ static func commas(n: int) -> String:
 		digits = digits.left(digits.length() - 3)
 	out = digits + out
 	return ("-" + out) if n < 0 else out
+
+
+# ====================================================================== story mode
+
+func _build_story(root: Control) -> void:
+	var margin := MarginContainer.new()
+	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	for side in ["left", "right"]:
+		margin.add_theme_constant_override("margin_" + side, 48)
+	margin.add_theme_constant_override("margin_top", 28)
+	margin.add_theme_constant_override("margin_bottom", 28)
+	root.add_child(margin)
+	var col := VBoxContainer.new()
+	col.add_theme_constant_override("separation", 14)
+	margin.add_child(col)
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 16)
+	col.add_child(head)
+	var logo := TextureRect.new()
+	logo.texture = _watermark.texture
+	logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	logo.custom_minimum_size = Vector2(72, 72)
+	head.add_child(logo)
+	var titles := VBoxContainer.new()
+	titles.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	titles.alignment = BoxContainer.ALIGNMENT_CENTER
+	head.add_child(titles)
+	var t := _label("Story mode", 34)
+	t.autowrap_mode = TextServer.AUTOWRAP_OFF
+	titles.add_child(t)
+	titles.add_child(_label("Heads-up against the house. Beat each opponent to unlock the next. Story chips are for the match only: your real chips are never at risk.", 15, SOFT))
+	var back := _button("Back", 44)
+	back.custom_minimum_size.x = 110
+	back.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	back.pressed.connect(func(): _show("lobby"))
+	head.add_child(back)
+	_story_msg = _label("", 18, GREEN, true)
+	_story_msg.visible = false
+	col.add_child(_story_msg)
+	_story_row = HBoxContainer.new()
+	_story_row.add_theme_constant_override("separation", 14)
+	_story_row.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	col.add_child(_story_row)
+
+
+## Opens the Story page, optionally with a line about the match just played.
+func show_story(message: String = "", good: bool = true) -> void:
+	_show("story")
+	_story_msg.visible = message != ""
+	_story_msg.text = message
+	_story_msg.add_theme_color_override("font_color", GREEN if good else RED)
+	for c in _story_row.get_children():
+		c.queue_free()
+	_story_last_msg = [message, good]
+	var done: int = Story.beaten(_profile)
+	for i in range(Story.LEVELS.size()):
+		_story_card(i, done)
+
+
+func _story_card(i: int, done: int) -> void:
+	var lv: Dictionary = Story.LEVELS[i]
+	var open: bool = i <= done
+	var beaten_it: bool = i < done
+	var boss: bool = i == Story.LEVELS.size() - 1
+	var card := PanelContainer.new()
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = Color(0.05, 0.06, 0.08, 0.94)
+	sb.set_corner_radius_all(14)
+	sb.set_content_margin_all(12)
+	sb.border_color = (Color(0.9, 0.2, 0.2) if boss else GOLD) if open and not beaten_it else (GREEN if beaten_it else Color(1, 1, 1, 0.08))
+	sb.set_border_width_all(2 if open else 1)
+	sb.shadow_color = Color(0, 0, 0, 0.45)
+	sb.shadow_size = 8
+	card.add_theme_stylebox_override("panel", sb)
+	_story_row.add_child(card)
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 6)
+	card.add_child(v)
+	var level_text: String = "LEVEL %d  ·  %s" % [i + 1, str(PokerBot.LEVEL_NAMES[int(lv["difficulty"])]).to_upper()]
+	if boss:
+		level_text = "FINAL BOSS  ·  PROFESSIONAL"
+	var lt := _label(level_text, 13, Color(1.0, 0.45, 0.4) if boss else GOLD, true)
+	lt.autowrap_mode = TextServer.AUTOWRAP_OFF
+	v.add_child(lt)
+	# portrait, darkened behind a lock until it is unlocked
+	var pic_box := Control.new()
+	pic_box.custom_minimum_size = Vector2(0, 170)
+	pic_box.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	pic_box.clip_contents = true
+	v.add_child(pic_box)
+	var pic := TextureRect.new()
+	var path := "res://assets/branding/story_%d.jpg" % i
+	pic.texture = load(path) if ResourceLoader.exists(path) else null
+	pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	pic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	pic.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	pic.modulate = Color(1, 1, 1) if open else Color(0.12, 0.12, 0.14)
+	pic_box.add_child(pic)
+	if not open:
+		var lock := _label("LOCKED", 26, Color(1, 1, 1, 0.75), true)
+		lock.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		lock.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		pic_box.add_child(lock)
+	var name_l := _label(str(lv["name"]) if open else "???", 22, Color(1, 1, 1), true)
+	name_l.autowrap_mode = TextServer.AUTOWRAP_OFF
+	v.add_child(name_l)
+	v.add_child(_label(str(lv["title"]) if open else "", 15, SOFT, true))
+	var venue_name: String = str(Venues.VENUES[int(lv["venue"])]["name"])
+	v.add_child(_label(venue_name, 14, GOLD, true))
+	var hint: String = "Beat %s to find out who is waiting here." % str(Story.LEVELS[i - 1]["name"]) if i == done + 1 \
+			else "Somebody is waiting here. Keep winning."
+	var blurb := _label(str(lv["blurb"]) if open else hint, 13, SOFT, true)
+	blurb.custom_minimum_size = Vector2(0, 54)
+	v.add_child(blurb)
+	var prize := _label(("Reward claimed: " if beaten_it else "Reward: ") + Story.reward_text(i, not open), 13,
+			SOFT if beaten_it else GOLD, true)
+	prize.custom_minimum_size = Vector2(0, 36)
+	v.add_child(prize)
+	var rec: Array = Story.record(_profile, i)
+	if rec[0] + rec[1] > 0:
+		v.add_child(_label("Won %d  ·  Lost %d" % [rec[0], rec[1]], 13, GREEN if rec[0] > 0 else SOFT, true))
+	var b := _button("Rematch" if beaten_it else ("Play" if open else "Locked"), 44)
+	b.disabled = not open
+	if open and not beaten_it:
+		_primary(b)
+	var lvl: int = i
+	b.pressed.connect(func(): story_requested.emit(lvl))
+	v.add_child(b)

@@ -26,6 +26,8 @@ signal level_up(level)
 signal chat_received(seat, player_name, text)
 signal stats_received(stats)                # your stats, recent hands, leaderboards
 signal emote_received(seat, index)
+signal gesture_received(seat, index, target)
+signal cards_shown(seat, cards)            # after a hand: {0: card, 1: card} someone turned over
 
 ## Set by main.gd on the server only.
 var server = null
@@ -78,6 +80,38 @@ func rpc_buy_item(id: String, color: int) -> void:
 	if not multiplayer.is_server():
 		return
 	server.on_buy_item(multiplayer.get_remote_sender_id(), id, color)
+
+
+## After a hand, turn over your hidden cards: which = 1 (first), 2 (second) or 3 (both).
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_show_cards(which: int) -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_show_cards(multiplayer.get_remote_sender_id(), which)
+
+
+## You sat down for a story-mode match: level 0..3.
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_story_start(level: int) -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_story_start(multiplayer.get_remote_sender_id(), level)
+
+
+## A story-mode match you just finished: level 0..3, and whether you won.
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_story_result(level: int, won: bool) -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_story_result(multiplayer.get_remote_sender_id(), level, won)
+
+
+## Your volume and graphics settings, kept with your account.
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_save_settings(settings: Dictionary) -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_save_settings(multiplayer.get_remote_sender_id(), settings)
 
 
 ## Wear an owned item (id "" = take that slot off).
@@ -172,6 +206,14 @@ func rpc_emote(index: int) -> void:
 	server.on_emote(multiplayer.get_remote_sender_id(), index)
 
 
+## index into GameOptions.GESTURES; target = the seat stared at (-1 for none)
+@rpc("any_peer", "call_remote", "reliable")
+func rpc_gesture(index: int, target: int) -> void:
+	if not multiplayer.is_server():
+		return
+	server.on_gesture(multiplayer.get_remote_sender_id(), index, target)
+
+
 ## Skip the coming hands but keep the seat (rpc_sit_in comes back).
 @rpc("any_peer", "call_remote", "reliable")
 func rpc_sit_out() -> void:
@@ -248,6 +290,16 @@ func rpc_chat_msg(seat: int, player_name: String, text: String) -> void:
 @rpc("authority", "call_remote", "reliable")
 func rpc_emote_msg(seat: int, index: int) -> void:
 	emote_received.emit(seat, index)
+
+
+@rpc("authority", "call_remote", "reliable")
+func rpc_gesture_msg(seat: int, index: int, target: int) -> void:
+	gesture_received.emit(seat, index, target)
+
+
+@rpc("authority", "call_remote", "reliable")
+func rpc_cards_shown(seat: int, cards: Dictionary) -> void:
+	cards_shown.emit(seat, cards)
 
 
 @rpc("authority", "call_remote", "reliable")

@@ -127,28 +127,40 @@ func _show_props(equipped: Dictionary) -> void:
 func frame(part: String) -> void:
 	if _camera == null:
 		return
+	if _avatar != null:
+		_avatar.set_pose("admire" if part == "hand" else "stand")
 	match part:
-		"head", "body", "feet":
-			if _pivot != null and _pivot.rotation_degrees.y > 30.0:
+		"head", "body", "feet", "chest":
+			if _pivot != null and absf(_pivot.rotation_degrees.y + 18.0) > 0.1:
 				_pivot.rotation_degrees.y = -18.0
 	match part:
 		"head":
 			_camera.look_at_from_position(Vector3(0, 1.62, 1.45), Vector3(0, 1.62, 0), Vector3.UP)
+		"chest":
+			_camera.look_at_from_position(Vector3(0, 1.48, 1.7), Vector3(0, 1.40, 0), Vector3.UP)
 		"prop":
 			var top: Vector3 = SIDE_TABLE + Vector3(0, SIDE_TOP + 0.06, 0)
 			_camera.look_at_from_position(top + Vector3(0.0, 0.42, 1.05), top + Vector3(0.0, 0.04, 0.0), Vector3.UP)
 		"feet":
 			_camera.look_at_from_position(Vector3(0, 0.75, 2.4), Vector3(0, 0.35, 0), Vector3.UP)
 		"hand":
-			# turn the character so the ring hand faces the camera, then look at it
-			if _pivot != null and _avatar != null:
-				_pivot.rotation_degrees.y = 35.0
-				var p: Vector3 = _avatar.ring_finger_position()
-				_camera.look_at_from_position(p + Vector3(0.15, 0.12, 0.75), p, Vector3.UP)
-				return
-			_camera.look_at_from_position(Vector3(-0.05, 0.95, 1.25), Vector3(-0.30, 0.78, 0.05), Vector3.UP)
+			# the character raises their hand to show the ring off; look at it
+			# once the pose has taken hold (a couple of frames)
+			if _pivot != null:
+				_pivot.rotation_degrees.y = -10.0
+			_camera.look_at_from_position(Vector3(0.0, 1.32, 1.1), Vector3(-0.08, 1.22, 0.2), Vector3.UP)
+			_aim_at_ring()
 		_:
 			_camera.look_at_from_position(Vector3(0, 1.0, 4.1), Vector3(0, 0.92, 0), Vector3.UP)
+
+
+func _aim_at_ring() -> void:
+	for i in range(3):
+		await get_tree().process_frame
+	if _avatar == null or _avatar.pose != "admire":
+		return
+	var p: Vector3 = _avatar.ring_finger_position()
+	_camera.look_at_from_position(p + Vector3(0.12, 0.08, 0.62), p + Vector3(0.0, 0.02, 0.0), Vector3.UP)
 
 
 func _gui_input(event: InputEvent) -> void:

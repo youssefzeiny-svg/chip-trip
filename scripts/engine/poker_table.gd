@@ -72,6 +72,10 @@ var min_raise := 0       # size of the last full raise (minimum next raise incre
 var to_act := -1
 var hand_id := 0
 var result: Dictionary = {}   # filled when a hand ends, cleared when the next starts
+## Hand names of everyone who reached the last showdown, shown or not. Kept
+## off the public result (a mucked hand stays secret); the server uses it
+## for each player's own hand history.
+var last_hands: Dictionary = {}
 
 
 func _init(p_num_seats: int = 6, p_small_blind: int = 5, p_big_blind: int = 10,
@@ -478,13 +482,28 @@ func _showdown() -> void:
 			"hand": HandEvaluator.category_name(best),
 		})
 
+	# Who has to show: when anyone is all-in, every hand is turned face up
+	# (nobody can act any more). Otherwise the winners show and the losers
+	# muck; anyone may still choose to show afterwards (show_cards).
+	var all_in := false
+	for i in scores.keys():
+		if seats[i].all_in:
+			all_in = true
+	var winners_all := {}
+	for p in pots_out:
+		for w in p["winners"]:
+			winners_all[w] = true
 	var reveal := {}
 	var hands := {}
+	last_hands = {}
 	for i in scores.keys():
-		reveal[i] = seats[i].hole.duplicate()
-		hands[i] = HandEvaluator.category_name(scores[i])
+		last_hands[i] = HandEvaluator.category_name(scores[i])
+		if all_in or winners_all.has(i):
+			reveal[i] = seats[i].hole.duplicate()
+			hands[i] = last_hands[i]
 	_finish({
 		"uncontested": false,
+		"all_in": all_in,
 		"pots": pots_out,
 		"reveal": reveal,
 		"hands": hands,
@@ -495,8 +514,10 @@ func _showdown() -> void:
 func _award_uncontested(i: int) -> void:
 	var total: int = pot_total()
 	seats[i].stack += total
+	last_hands = {}
 	_finish({
 		"uncontested": true,
+		"all_in": false,
 		"pots": [{"amount": total, "winners": [i], "hand": ""}],
 		"reveal": {},
 		"hands": {},
@@ -505,6 +526,14 @@ func _award_uncontested(i: int) -> void:
 
 
 func _finish(res: Dictionary) -> void:
+	# everyone dealt in whose cards are still hidden may show them now
+	var can_show: Array = []
+	for i in range(num_seats):
+		var s: Seat = seats[i]
+		if s.occupied and s.in_hand and s.hole.size() == 2 and not s.leaving and not res["reveal"].has(i):
+			can_show.append(i)
+	res["can_show"] = can_show
+	res["shown"] = {}
 	var cashouts: Array = []
 	for i in range(num_seats):
 		var s: Seat = seats[i]
@@ -520,6 +549,25 @@ func _finish(res: Dictionary) -> void:
 	phase = WAITING
 	to_act = -1
 	current_bet = 0
+
+
+## After a hand: a player turns over one or both of their hidden cards.
+## which = [0], [1] or [0, 1]. {"ok": true, "cards": {0: card, 1: card}}
+## with every card of theirs now face up (earlier ones too).
+func show_cards(i: int, which: Array) -> Dictionary:
+	if phase != WAITING or result.is_empty():
+		return {"ok": false, "error": "The hand is not over"}
+	if not (result.get("can_show", []) as Array).has(i) or seats[i].hole.size() != 2:
+		return {"ok": false, "error": "You have no cards to show"}
+	var shown: Dictionary = result["shown"].get(i, {})
+	for k in which:
+		var idx: int = int(k)
+		if idx == 0 or idx == 1:
+			shown[idx] = seats[i].hole[idx]
+	if shown.is_empty():
+		return {"ok": false, "error": "Pick a card to show"}
+	result["shown"][i] = shown
+	return {"ok": true, "cards": shown.duplicate()}
 
 
 # ------------------------------------------------------------------ views for the network layer

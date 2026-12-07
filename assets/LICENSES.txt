@@ -3,6 +3,15 @@ needs a credit, see audio/music below):
 
 characters/   Quaternius - Universal Base Characters (Standard)   https://quaternius.com
 animations/   Quaternius - Universal Animation Library (Standard) https://quaternius.com
+mixamo/       Adobe Mixamo - motion-captured animations            https://www.mixamo.com
+              Free to use in games and apps (including commercial ones) under
+              Mixamo's terms. The clips may be shipped inside the game but not
+              re-sold or re-shared on their own as an animation pack.
+              Clips: Sitting Idle, Sitting Idle (1), Male Sitting Pose,
+              Sit To Stand, Stand To Sit, Sitting Clap, Sitting Disapproval,
+              Sitting Disbelief, Sitting Fist Pump,
+              Sitting And Pointing, Standing Clap, Chicken Dance. Converted onto our
+              skeleton by tools/convert_mixamo.gd (mixamo_lib.res).
 textures/     Poly Haven - 1K PBR textures                         https://polyhaven.com
 hdri/         Poly Haven - 2K HDR skies                            https://polyhaven.com
               rooftop_night, shanghai_bund, small_harbour_sunset, warm_restaurant_night

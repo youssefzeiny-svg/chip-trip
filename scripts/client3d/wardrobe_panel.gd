@@ -19,7 +19,7 @@ const AvatarPreview = preload("res://scripts/client3d/avatar_preview.gd")
 const GOLD := Color(1.0, 0.84, 0.35)
 const SOFT := Color(0.75, 0.8, 0.9)
 const RED := Color(1.0, 0.45, 0.4)
-const CAMERA_FOR := {"top": "body", "bottom": "body", "shoes": "feet", "glasses": "head", "hat": "head", "ring": "hand",
+const CAMERA_FOR := {"top": "body", "bottom": "body", "shoes": "feet", "glasses": "head", "hat": "head", "neck": "chest", "ring": "hand",
 	"drink": "prop", "table": "prop"}
 
 var mode := "wardrobe"
@@ -365,6 +365,8 @@ func _refresh_shop() -> void:
 		var state: String = "%s chips" % _commas(int(it["price"]))
 		if _owned().has(id):
 			state = (_words()["on"] if id == worn_id else "Owned")
+		elif it.has("exclusive"):
+			state = "Story reward"
 		elif level < int(it["level"]):
 			state = "Level %d" % int(it["level"])
 		var b := _button("", 44)
@@ -413,7 +415,11 @@ func _refresh_shop() -> void:
 		var same: bool = _picked == worn_id and Wardrobe.color_index(it, _picked_color) == int(_worn()[_tab]["color"])
 		_action.text = _words()["on"] if same else _words()["use"]
 		_action.disabled = same
-		_detail.text = "You own this." + ("  Pick any colour." if bool(it.get("colors", false)) else "")
+		_detail.text = ("Story mode reward. " if it.has("exclusive") else "You own this.") + ("  Pick any colour." if bool(it.get("colors", false)) else "")
+	elif it.has("exclusive"):
+		_action.text = "Not for sale"
+		_action.disabled = true
+		_detail.text = "Exclusive. %s to earn it." % str(it["exclusive"])
 	elif level < int(it["level"]):
 		_action.text = "Unlocks at level %d" % int(it["level"])
 		_action.disabled = true

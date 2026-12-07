@@ -26,6 +26,8 @@ static func build(prop: String) -> Node3D:
 		"revolver": _revolver(body)
 		"cash": _cash(body)
 		"gold_bar": _gold_bar(body)
+		"vodka": _vodka(body)
+		"car_keys": _car_keys(body)
 	for mi in root.find_children("*", "MeshInstance3D", true, false):
 		(mi as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	return root
@@ -146,6 +148,31 @@ static func _champagne(p: Node3D) -> void:
 	var bubble := _mat(Color(1, 1, 1, 0.7), 0.1)
 	for k in range(5):
 		_sphere(p, 0.003, Vector3(sin(k * 2.1) * 0.01, 0.12 + k * 0.016, cos(k * 1.7) * 0.008), bubble)
+
+
+## Viktor's vodka: a frosted bottle with a red label and a full shot glass.
+static func _vodka(p: Node3D) -> void:
+	var frost := _mat(Color(0.88, 0.94, 1.0, 0.45), 0.25)
+	frost.metallic_specular = 1.0
+	var bottle := Node3D.new()
+	p.add_child(bottle)
+	bottle.position = Vector3(-0.035, 0, -0.01)
+	bottle.scale = Vector3.ONE * 0.8
+	_cyl(bottle, 0.034, 0.036, 0.15, 0.0, frost)                                    # body
+	_cyl(bottle, 0.031, 0.033, 0.13, 0.006, _mat(Color(0.95, 0.97, 1.0, 0.35), 0.05))  # the vodka
+	_cyl(bottle, 0.014, 0.034, 0.04, 0.15, frost)                                   # shoulder
+	_cyl(bottle, 0.012, 0.013, 0.045, 0.19, frost)                                  # neck
+	_cyl(bottle, 0.014, 0.014, 0.022, 0.233, _mat(Color(0.70, 0.08, 0.10), 0.35, 0.4))  # red cap
+	_cyl(bottle, 0.0365, 0.0375, 0.055, 0.045, _mat(Color(0.72, 0.06, 0.09), 0.5))   # label
+	_cyl(bottle, 0.0368, 0.0378, 0.008, 0.085, _mat(Color(1.0, 0.78, 0.30), 0.3, 0.6))  # gold band
+	_cyl(bottle, 0.0368, 0.0378, 0.008, 0.038, _mat(Color(1.0, 0.78, 0.30), 0.3, 0.6))
+	# the shot glass, poured
+	var shot := Node3D.new()
+	p.add_child(shot)
+	shot.position = Vector3(0.045, 0, 0.03)
+	_cyl(shot, 0.019, 0.016, 0.05, 0.0, _glass())
+	_cyl(shot, 0.016, 0.016, 0.01, 0.0, _mat(Color(0.85, 0.9, 0.95, 0.55), 0.05))   # thick base
+	_cyl(shot, 0.0175, 0.0155, 0.03, 0.01, _mat(Color(0.95, 0.97, 1.0, 0.5), 0.05))
 
 
 # ====================================================================== table items
@@ -288,3 +315,36 @@ static func _gold_bar(p: Node3D) -> void:
 	_cyl(holder, 0.045, 0.065, 0.04, 0.0, gold, 4).rotation_degrees.y = 45.0
 	var stamp := _glow(Color(1.0, 0.9, 0.6), 0.15)
 	_box(p, Vector3(0.06, 0.001, 0.025), Vector3(0, 0.0405, 0), stamp)
+
+
+## The boss's car keys: a black key fob with a gold badge and two keys on a
+## ring, lying on the felt. Only for whoever beat Viktor.
+static func _car_keys(p: Node3D) -> void:
+	var keys := Node3D.new()
+	p.add_child(keys)
+	keys.rotation_degrees.y = -25.0
+	var black := _mat(Color(0.05, 0.05, 0.06), 0.35, 0.2)
+	var gold := _mat(Color(1.0, 0.78, 0.30), 0.3, 0.6)
+	var steel := _mat(Color(0.78, 0.80, 0.84), 0.25, 0.85)
+	# the fob: a rounded black slab
+	var fob := CapsuleMesh.new()
+	fob.radius = 0.018
+	fob.height = 0.075
+	var f := _add(keys, fob, black, Vector3(-0.03, 0.008, 0))
+	f.rotation_degrees = Vector3(0, 0, 90)
+	f.scale = Vector3(0.45, 1.0, 1.0)            # flattened: local x is up once rotated
+	_cyl(keys, 0.010, 0.010, 0.002, 0.0155, gold).position.x = -0.038              # badge
+	_box(keys, Vector3(0.007, 0.002, 0.007), Vector3(-0.014, 0.0155, 0.0), _mat(Color(0.75, 0.1, 0.1), 0.4))  # lock button
+	# the ring
+	var ring := TorusMesh.new()
+	ring.inner_radius = 0.013
+	ring.outer_radius = 0.016
+	_add(keys, ring, steel, Vector3(0.015, 0.002, 0.0))
+	# two keys fanned out from the ring
+	for k in range(2):
+		var key := Node3D.new()
+		keys.add_child(key)
+		key.position = Vector3(0.028, 0.004 + 0.003 * k, 0.0)
+		key.rotation_degrees.y = -20.0 + 40.0 * k
+		_box(key, Vector3(0.022, 0.004, 0.02), Vector3(0.011, 0, 0), black if k == 0 else steel)   # head
+		_box(key, Vector3(0.05, 0.003, 0.009), Vector3(0.046, 0, 0), steel)                       # blade

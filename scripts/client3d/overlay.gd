@@ -388,6 +388,7 @@ func show_bubble(i: int, text: String, emote: bool) -> void:
 		l.autowrap_mode = TextServer.AUTOWRAP_OFF
 	panel.add_child(l)
 	add_child(panel)
+	panel.visible = false        # shown once place_plate puts it over the head
 	_ignore_mouse(panel)
 	_bubbles[i] = {"panel": panel, "until": Time.get_ticks_msec() + (3000 if emote else 4500)}
 
@@ -401,29 +402,42 @@ func set_action_text(i: int, text: String) -> void:
 	l.visible = text != ""
 
 
-func place_plate(i: int, screen_pos: Vector2, on_screen: bool) -> void:
+## show_plate = false (your own seat): no nameplate, but speech bubbles still
+## float over the head.
+func place_plate(i: int, screen_pos: Vector2, on_screen: bool, show_plate: bool = true) -> void:
 	if i < 0 or i >= _plates.size():
 		return
 	var panel: Control = _plates[i]["panel"]
-	if not on_screen:
+	var bubble: Control = null
+	if _bubbles.has(i):
+		bubble = _bubbles[i]["panel"]
+		if Time.get_ticks_msec() > int(_bubbles[i]["until"]):
+			bubble.queue_free()
+			_bubbles.erase(i)
+			bubble = null
+	if not on_screen or not show_plate:
 		panel.visible = false
+	if bubble != null:
+		bubble.visible = on_screen
+	if not on_screen:
 		return
 	# above the head, but never off the screen or under the top bar
 	var pos: Vector2 = screen_pos - Vector2(panel.size.x * 0.5, panel.size.y)
 	pos.x = clampf(pos.x, 6.0, size.x - panel.size.x - 6.0)
 	pos.y = clampf(pos.y, 58.0, size.y - panel.size.y - 6.0)
-	panel.position = pos.round()
-	if _bubbles.has(i):
-		var b: Dictionary = _bubbles[i]
-		var bp: Control = b["panel"]
-		if Time.get_ticks_msec() > int(b["until"]):
-			bp.queue_free()
-			_bubbles.erase(i)
-		else:
-			var bpos: Vector2 = panel.position + Vector2(panel.size.x * 0.5 - bp.size.x * 0.5, -bp.size.y - 6.0)
+	if show_plate:
+		panel.position = pos.round()
+	if bubble != null:
+		var bpos: Vector2
+		if show_plate:
+			bpos = pos + Vector2(panel.size.x * 0.5 - bubble.size.x * 0.5, -bubble.size.y - 6.0)
 			if bpos.y < 6.0:
-				bpos.y = panel.position.y + panel.size.y + 6.0     # no room above: show it below the plate
-			bp.position = bpos.round()
+				bpos.y = pos.y + panel.size.y + 6.0     # no room above: show it below the plate
+		else:
+			bpos = screen_pos - Vector2(bubble.size.x * 0.5, bubble.size.y + 6.0)
+		bpos.x = clampf(bpos.x, 6.0, size.x - bubble.size.x - 6.0)
+		bpos.y = clampf(bpos.y, 58.0, size.y - bubble.size.y - 6.0)
+		bubble.position = bpos.round()
 
 
 ## A player's bet this street: tucked under their nameplate (call after
@@ -448,4 +462,53 @@ func set_pot(amount: int) -> void:
 	_pot_panel.visible = amount > 0
 	if amount > 0:
 		_pot_label.text = fmt(amount)
-		_pot_panel.position = Vector2(16.0, size.y * 0.42 - _pot_panel.size.y * 0.5).round()
+		# right-hand side, mid height: the chat sits on the left
+		_pot_panel.position = Vector2(size.x - _pot_panel.size.x - 16.0, size.y * 0.40 - _pot_panel.size.y * 0.5).round()
+
+
+## Someone has gone all-in: a white flash, then a big gold "ALL IN" with
+## their name that punches in and fades away.
+func flash_all_in(who: String) -> void:
+	var flash := ColorRect.new()
+	flash.color = Color(1, 1, 1, 0.55)
+	flash.set_anchors_preset(Control.PRESET_FULL_RECT)
+	flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(flash)
+	var ft := flash.create_tween()
+	ft.tween_property(flash, "color:a", 0.0, 0.35).set_ease(Tween.EASE_OUT)
+	ft.tween_callback(flash.queue_free)
+
+	var box := VBoxContainer.new()
+	box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	box.alignment = BoxContainer.ALIGNMENT_CENTER
+	var big := Label.new()
+	big.text = "ALL IN"
+	big.add_theme_font_size_override("font_size", 96)
+	big.add_theme_color_override("font_color", Color(1.0, 0.82, 0.30))
+	big.add_theme_color_override("font_outline_color", Color(0.25, 0.05, 0.0))
+	big.add_theme_constant_override("outline_size", 14)
+	big.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.6))
+	big.add_theme_constant_override("shadow_offset_y", 6)
+	big.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var name_l := Label.new()
+	name_l.text = who
+	name_l.add_theme_font_size_override("font_size", 30)
+	name_l.add_theme_color_override("font_color", Color(1, 1, 1))
+	name_l.add_theme_color_override("font_outline_color", Color(0, 0, 0))
+	name_l.add_theme_constant_override("outline_size", 8)
+	name_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(big)
+	box.add_child(name_l)
+	add_child(box)
+	box.reset_size()
+	box.position = ((size - box.size) * Vector2(0.5, 0.34)).round()
+	box.pivot_offset = box.size * 0.5
+	box.scale = Vector2(1.9, 1.9)
+	box.modulate.a = 0.0
+	var t := box.create_tween()
+	t.set_parallel(true)
+	t.tween_property(box, "scale", Vector2.ONE, 0.28).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	t.tween_property(box, "modulate:a", 1.0, 0.12)
+	t.chain().tween_interval(1.1)
+	t.chain().tween_property(box, "modulate:a", 0.0, 0.4)
+	t.chain().tween_callback(box.queue_free)

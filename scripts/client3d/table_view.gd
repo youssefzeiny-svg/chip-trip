@@ -13,7 +13,10 @@ signal sit_in_requested
 signal sit_out_requested
 signal chat_requested(text: String)
 signal emote_requested(index: int)
+signal gesture_requested(index: int, target: int)
+signal quality_changed(level: int)     # the player picked a graphics quality
 signal reload_requested     # demo only: refill an empty wallet
+signal show_cards_requested(which: int)   # after a hand: 1 first card, 2 second, 3 both
 
 const Venues = preload("res://scripts/client3d/venues.gd")
 const CardView = preload("res://scripts/client3d/card_view.gd")
@@ -28,6 +31,7 @@ const TableProps = preload("res://scripts/client3d/table_props.gd")
 const FeltShader = preload("res://scripts/client3d/felt.gdshader")
 const Audio = preload("res://scripts/client3d/audio.gd")
 const GameOptions = preload("res://scripts/shared/game_options.gd")
+const ChipRiffle = preload("res://scripts/client3d/chip_riffle.gd")
 
 const PHASE_WAITING := 0
 
@@ -44,6 +48,11 @@ const BOARD_X0 := -0.60
 const BOARD_DX := 0.30
 const DECK_POS := Vector3(-1.05, TABLE_Y + 0.03, -0.12)
 const POT_POS := Vector3(0.0, TABLE_Y + 0.01, 0.32)
+## Where a player's chips sit and where the pot is pushed to them, measured
+## from where they sit: [metres to their right, metres in front of them].
+const STACK_SPOT := Vector2(0.22, 0.56)
+const RAKE_SPOT := Vector2(0.04, 0.72)
+const STACK_SCALE := 0.6
 
 const SHIRTS := [
 	Color(0.80, 0.25, 0.25), Color(0.25, 0.50, 0.85), Color(0.30, 0.70, 0.40),
@@ -59,11 +68,13 @@ var _rig
 var _overlay
 var _key_light: SpotLight3D
 var _winners: Dictionary = {}
+var _allin_seen: Dictionary = {}    # seat -> hand id it last went all-in in (react once)
 var _quality := 1
 var _shown_preset := -1
 var _pot_total := 0
 var _ui
 var _venue_root: Node3D
+var _self_show_until_ms := 0     # your own body stays visible until then (it is doing an emote)
 var _self_hidden := false       # your own body, hidden while the camera is right behind it
 var _overhead_hidden := false    # lamps over the table, hidden while looking down past them
 var _table_root: Node3D
@@ -80,6 +91,11 @@ var _num_seats := 0
 var _last_hand := -1
 var _time := 0.0
 var _button_placed := false
+var _prev_state: Dictionary = {}
+var _runout_turn_ms := 0         # all-in run-out: when the turn card lands (0 = not dealt that way)
+var _runout_done_ms := 0         # an all-in board being dealt slowly: when the river lands
+var _hand_over_ms := 0           # when the last hand ended (stacks wait for the pot to arrive)
+var _riffles: Array = []         # [ChipRiffle, avatar] chip shuffles playing
 
 
 func _ready() -> void:
@@ -107,10 +123,14 @@ func _ready() -> void:
 	_ui.sit_out_pressed.connect(func(): sit_out_requested.emit())
 	_ui.chat_sent.connect(func(t: String): chat_requested.emit(t))
 	_ui.emote_sent.connect(func(i: int): emote_requested.emit(i))
+	_ui.gesture_sent.connect(func(i: int, target: int): gesture_requested.emit(i, target))
 	_ui.reload_pressed.connect(func(): reload_requested.emit())
+	_ui.show_cards_pressed.connect(func(w: int): show_cards_requested.emit(w))
 	_ui.venue_selected.connect(set_venue)
 	_ui.view_selected.connect(func(i: int): _rig.set_preset(i))
-	_ui.quality_selected.connect(set_quality)
+	_ui.quality_selected.connect(func(i: int):
+		set_quality(i)
+		quality_changed.emit(_quality))
 	_ui.allow_reload = demo_mode
 
 	set_venue(venue_index)
@@ -127,6 +147,7 @@ func _process(delta: float) -> void:
 	_update_overlay()
 	_update_overhead()
 	_update_self()
+	_update_riffles()
 
 
 ## Your own character sits at the table like everyone else and stays in view
@@ -142,6 +163,8 @@ func _update_self() -> void:
 	var head: Vector3 = seat + Vector3(0.0, 1.25, 0.0)
 	var behind: bool = cam.distance_to(head) < 2.4 and to_cam.length() > 0.5 \
 			and absf(rad_to_deg(to_seat.angle_to(to_cam))) < 50.0
+	if Time.get_ticks_msec() < _self_show_until_ms:
+		behind = false      # you are performing an emote: you want to see it
 	if behind == _self_hidden:
 		return
 	_self_hidden = behind
@@ -185,7 +208,7 @@ func _update_overlay() -> void:
 					txt += "  %d:%02d" % [left / 60, left % 60]
 				_overlay.set_action_text(i, txt)
 		var hp: Array = _project(d["head"])
-		_overlay.place_plate(i, hp[0], hp[1] and i != _you)
+		_overlay.place_plate(i, hp[0], hp[1], i != _you)
 		_overlay.set_timer(i, frac if i == acting else -1.0)
 		var bp: Array = hp if i != _you else _project(d["head"] - Vector3(0.0, 0.45, 0.0))
 		_overlay.set_bet(i, int(d["bet_shown"]), bp[0], bp[1])
@@ -254,8 +277,294 @@ func set_ingame(on: bool) -> void:
 func show_chat(seat: int, who: String, text: String) -> void:
 	if seat != _you:
 		_overlay.show_bubble(seat, text, false)
+	_talk(seat, text)
 	_ui.add_chat_line(who, text, seat == _you)
 	Audio.sfx("hover", 8.0)
+
+
+## A body emote from someone at the table: their character does it, and a
+## line in the chat log says so. Staredowns turn to face the target.
+func show_gesture(seat: int, index: int, target: int) -> void:
+	if index < 0 or index >= GameOptions.GESTURES.size() or seat < 0 or seat >= _seats.size():
+		return
+	var g: Array = GameOptions.GESTURES[index]
+	var who: String = _seat_name(seat)
+	var line: String = str(g[2])
+	var yaw := 0.0
+	if str(g[0]) == "staredown":
+		if target < 0 or target >= _seats.size():
+			return
+		yaw = _yaw_towards(seat, target)
+		line += " " + ("you" if target == _you else _seat_name(target))
+	var dur: float = Avatar.clip_length(str(g[0])) if str(g[0]).begins_with("mx_") else Avatar.gesture_length(str(g[0]))
+	if str(g[0]) == "mx_chicken_dance":
+		dur += Avatar.clip_length("mx_sit_to_stand") + Avatar.clip_length("mx_stand_to_sit") + 0.8
+	_show_self_for(seat, dur + 1.0)
+	if str(g[0]) == "mx_chicken_dance":
+		_standing_show(seat, "mx_chicken_dance")
+	elif str(g[0]).begins_with("mx_"):
+		var av: Node3D = _seats[seat]["avatar"]
+		if not bool(_seats[seat].get("standing", false)) and av.pose.begins_with("sit"):
+			av.set_pose("sit", 1.0, 0.3)
+			av.play_clip(str(g[0]))
+	else:
+		_seats[seat]["avatar"].play_gesture(str(g[0]), yaw)
+	if str(g[0]) == "chip_shuffle":
+		_start_riffle(seat)
+	_ui.add_chat_line(who, "*%s*" % line, seat == _you, true)
+	Audio.sfx("hover", 6.0)
+
+
+## Chips to riffle under this player's right hand for as long as the gesture lasts.
+func _start_riffle(seat: int) -> void:
+	var av: Node3D = _seats[seat]["avatar"]
+	var r = ChipRiffle.new()
+	_card_root.add_child(r)
+	r.start(Avatar.gesture_length("chip_shuffle"))
+	_riffles.append([r, av])
+	_update_riffles()
+
+
+func _update_riffles() -> void:
+	for i in range(_riffles.size() - 1, -1, -1):
+		var r: Node3D = _riffles[i][0]
+		var av: Node3D = _riffles[i][1]
+		if not is_instance_valid(r) or not is_instance_valid(av) or not r.visible:
+			if is_instance_valid(r):
+				r.queue_free()
+			_riffles.remove_at(i)
+			continue
+		# on the felt (or the rail) right under the palm
+		var hand: Vector3 = av.bone_probe_position("hand_r")
+		var fingers: Vector3 = av.bone_probe_position("middle_01_r")
+		var palm: Vector3 = hand.lerp(fingers, 0.55)
+		r.global_position = Vector3(palm.x, maxf(palm.y - 0.085, TABLE_Y + 0.002), palm.z)
+		r.global_rotation.y = av.global_rotation.y
+
+
+func _seat_name(seat: int) -> String:
+	for sv in _state.get("seats", []):
+		if int(sv["i"]) == seat:
+			return str(sv["name"])
+	return "Seat %d" % seat
+
+
+## Degrees a seated player turns (round their body) to face another seat.
+func _yaw_towards(seat: int, target: int) -> float:
+	var me: Node3D = _seats[seat]["avatar"]
+	var them: Vector3 = (_seats[target]["root"] as Node3D).global_position
+	var local: Vector3 = me.global_transform.basis.inverse() * (them - me.global_position)
+	return rad_to_deg(atan2(local.x, local.z))
+
+
+# ====================================================================== drama
+
+## Someone just went all-in: they stand up and shove it all in, the screen
+## flashes and says so. Once per player per hand, and not when you have just
+## joined a hand already under way.
+func _check_all_in(state: Dictionary, first_sync: bool) -> void:
+	var hand_id: int = int(state.get("hand_id", 0))
+	for sv in state.get("seats", []):
+		var i: int = int(sv["i"])
+		if not bool(sv.get("occupied", false)) or not bool(sv.get("all_in", false)):
+			continue
+		if int(_allin_seen.get(i, -1)) == hand_id:
+			continue
+		_allin_seen[i] = hand_id
+		if not first_sync and i < _seats.size():
+			_all_in_moment(i, str(sv["name"]))
+
+
+func _all_in_moment(i: int, who: String) -> void:
+	_overlay.flash_all_in("YOU" if i == _you else who)
+	Audio.sfx("pot", 3.0)
+	var av: Node3D = _seats[i]["avatar"]
+	if not bool(_seats[i].get("standing", false)) and av.pose == "sit":
+		av.play_gesture("shove")
+
+
+## Stand up behind the chair (all-in showdowns) / sit back down.
+func _stand_up(i: int) -> void:
+	_show_self_for(i, 12.0)
+	var d: Dictionary = _seats[i]
+	var av: Node3D = d["avatar"]
+	if bool(d.get("standing", false)):
+		return
+	var was_sitting: bool = av.pose.begins_with("sit")
+	if was_sitting:
+		d["sit_y"] = av.position.y
+	d["standing"] = true
+	var spot := Vector3(0.0, 0.0, -Avatar.SIT_BACK + 0.14)
+	av.set_pose("stand", 1.0, 0.1)
+	var len: float = av.play_clip("mx_sit_to_stand", 0.3, 0.3) if was_sitting else 0.0
+	if len > 0.0:
+		# the clip carries the hips up and forward from the chair; at its end the
+		# body is handed to the standing idle, so move the anchor in step with that
+		var old: Tween = d.get("move_tween", null)
+		if old != null and old.is_valid():
+			old.kill()
+		var tw: Tween = av.create_tween()
+		tw.tween_interval(len)
+		tw.tween_property(av, "position", spot, 0.3)
+		d["move_tween"] = tw
+	else:
+		_move_avatar(d, spot, 0.8)
+
+
+func _sit_down(i: int) -> void:
+	var d: Dictionary = _seats[i]
+	var av: Node3D = d["avatar"]
+	d["standing"] = false
+	if av.pose.begins_with("sit"):
+		return
+	var seat_pos := Vector3(0.0, float(d.get("sit_y", av.seated_offset(0.50))), -Avatar.SIT_BACK)
+	av.set_pose("sit", 1.0, 0.1)
+	var len: float = av.play_clip("mx_stand_to_sit", 0.3, 0.35)
+	if len > 0.0:
+		var old: Tween = d.get("move_tween", null)
+		if old != null and old.is_valid():
+			old.kill()
+		var tw: Tween = av.create_tween()
+		tw.tween_property(av, "position", Vector3(0.0, 0.0, seat_pos.z), 0.3)
+		tw.tween_property(av, "position:y", seat_pos.y, maxf(len - 0.3, 0.1))
+		d["move_tween"] = tw
+	else:
+		_move_avatar(d, seat_pos, 0.75)
+
+
+## Stand up from the chair, do a standing clip, sit back down (the chicken dance).
+func _standing_show(seat: int, clip: String) -> void:
+	if seat >= _seats.size():
+		return
+	var d: Dictionary = _seats[seat]
+	if bool(d.get("show_busy", false)):
+		return
+	var av: Node3D = d["avatar"]
+	var was_standing: bool = bool(d.get("standing", false))
+	d["show_busy"] = true
+	var hid: int = _last_hand
+	var wait := 0.0
+	if not was_standing:
+		_stand_up(seat)
+		wait = Avatar.clip_length("mx_sit_to_stand") + 0.35
+	get_tree().create_timer(wait).timeout.connect(func():
+		if not is_instance_valid(av) or hid != _last_hand:
+			d["show_busy"] = false
+			return
+		var len: float = av.play_clip(clip, 0.3, 0.3)
+		get_tree().create_timer(len + 0.2).timeout.connect(func():
+			d["show_busy"] = false
+			if is_instance_valid(av) and hid == _last_hand and not was_standing:
+				_sit_down(seat)))
+
+
+func _move_avatar(d: Dictionary, to: Vector3, seconds: float) -> void:
+	var av: Node3D = d["avatar"]
+	var old: Tween = d.get("move_tween", null)
+	if old != null and old.is_valid():
+		old.kill()
+	var tw: Tween = av.create_tween()
+	tw.tween_property(av, "position", to, seconds).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	d["move_tween"] = tw
+
+
+## Chance each revealed hand has of winning, worked out with only the turn
+## dealt (every possible river). {seat: 0..1}; empty unless the board is complete.
+func _turn_equity(reveal: Dictionary, board: Array) -> Dictionary:
+	var eq := {}
+	if board.size() != 5 or reveal.size() < 2:
+		return eq
+	var used := {}
+	var four: Array = board.slice(0, 4)
+	for c in four:
+		used[int(c)] = true
+	for k in reveal.keys():
+		for c in reveal[k]:
+			used[int(c)] = true
+	var wins := {}
+	for k in reveal.keys():
+		wins[int(k)] = 0.0
+	var n := 0
+	for r in range(52):
+		if used.has(r):
+			continue
+		n += 1
+		var best := -1
+		var top: Array = []
+		for k in reveal.keys():
+			var sc: int = HandEvaluator.best_score(four + [r, reveal[k][0], reveal[k][1]])
+			if sc > best:
+				best = sc
+				top = [int(k)]
+			elif sc == best:
+				top.append(int(k))
+		for w in top:
+			wins[w] += 1.0 / float(top.size())
+	for k in wins.keys():
+		eq[k] = float(wins[k]) / float(maxi(n, 1))
+	return eq
+
+
+## The hand is over: players who lost react (a sigh, a shake of the head, and
+## total disbelief if the river beat them); winners who won something worth it
+## celebrate once the pot is in front of them. Everyone sees the same reaction:
+## it is picked from the hand number and the seat.
+func _losers_react(result: Dictionary, equity: Dictionary) -> void:
+	var won := {}
+	for p in result.get("pots", []):
+		for w in p["winners"]:
+			won[int(w)] = true
+	if bool(result.get("uncontested", false)):
+		return
+	for sv in _state.get("seats", []):
+		var seat: int = int(sv["i"])
+		if seat >= _seats.size() or not bool(sv.get("has_cards", false)) or won.has(seat):
+			continue
+		var av: Node3D = _seats[seat]["avatar"]
+		_show_self_for(seat, 5.0)
+		if float(equity.get(seat, 0.0)) >= 0.6 and av.play_clip("mx_sitting_disbelief") > 0.0:
+			continue        # rivered
+		if absi(hash([_last_hand, seat])) % 2 == 0 and av.play_clip("mx_sitting_disapproval") > 0.0:
+			continue
+		av.play_gesture("sigh")
+
+
+func _celebrate(seat: int, amount: int, showdown: bool) -> void:
+	_show_self_for(seat, 5.0)
+	var bb: int = int(_state.get("big_blind", 10))
+	if seat >= _seats.size() or (not showdown and amount < bb * 10):
+		return
+	var av: Node3D = _seats[seat]["avatar"]
+	var pump: bool = absi(hash([_last_hand, seat])) % 2 == 0
+	var clip: String = "mx_sitting_fist_pump" if pump else "mx_sitting_clap"
+	if av.play_clip(clip) <= 0.0:
+		av.play_gesture("fist_pump" if pump else "high_five")
+	_overlay.show_bubble(seat, "LET'S GO!" if pump else "YES!", true)
+
+
+## Your own character is hidden when the camera is right behind your head; not
+## while it is acting something out.
+func _show_self_for(seat: int, seconds: float) -> void:
+	if seat == _you:
+		_self_show_until_ms = maxi(_self_show_until_ms, Time.get_ticks_msec() + int(seconds * 1000.0))
+
+
+## You (or someone) said something: the talking animation plays for about as
+## long as it would take to say it.
+func _talk(seat: int, text: String) -> void:
+	if seat < 0 or seat >= _seats.size():
+		return
+	var d: Dictionary = _seats[seat]
+	var av: Node3D = d["avatar"]
+	if bool(d.get("standing", false)) or av.pose != "sit":
+		return
+	av.set_pose("sit_talk", 1.0, 0.4)
+	var token: int = Time.get_ticks_msec()
+	d["talk_token"] = token
+	var secs: float = clampf(1.6 + float(text.length()) * 0.06, 2.0, 7.0)
+	get_tree().create_timer(secs).timeout.connect(func():
+		if is_instance_valid(av) and d.get("talk_token", 0) == token and av.pose == "sit_talk":
+			av.set_pose("sit", 1.0, 0.5))
 
 
 func show_emote(seat: int, index: int) -> void:
@@ -266,6 +575,7 @@ func show_emote(seat: int, index: int) -> void:
 			who = str(sv["name"])
 	if seat != _you:
 		_overlay.show_bubble(seat, text, true)
+	_talk(seat, text)
 	_ui.add_chat_line(who, text, seat == _you, true)
 	Audio.sfx("hover", 8.0)
 
@@ -278,6 +588,7 @@ func show_message(text: String) -> void:
 func apply_state(state: Dictionary, animate: bool = true) -> void:
 	if state.is_empty() or not state.has("seats"):
 		return
+	var prev_phase: int = int(_state.get("phase", PHASE_WAITING)) if not _state.is_empty() else PHASE_WAITING
 	# Online, the server says which map this table is on.
 	var want_venue: int = int(state.get("venue", venue_index))
 	if want_venue != venue_index and want_venue >= 0 and want_venue < Venues.VENUES.size():
@@ -298,19 +609,51 @@ func apply_state(state: Dictionary, animate: bool = true) -> void:
 		_clear_cards()          # a new hand: sweep the old cards away
 		Audio.sfx("shuffle")
 		_ui.clear_banner()
+		_ui.hide_show_offer()
 		_winners.clear()
+		_runout_done_ms = 0
+		_runout_turn_ms = 0
+		for i in range(_seats.size()):
+			_seats[i]["stack_hold"] = false
+			if bool(_seats[i].get("standing", false)):
+				_sit_down(i)
 	var first_sync: bool = (_last_hand == -1)
+	# the hand just ended: stacks that grew wait for the pot to be raked in
+	if not first_sync and int(state.get("phase", 0)) == PHASE_WAITING and prev_phase != PHASE_WAITING:
+		_hand_over_ms = Time.get_ticks_msec()
+		_ui.hold_bust_until_ms = _hand_over_ms + 2500   # show_result extends it
+		for sv in state["seats"]:
+			var i: int = int(sv["i"])
+			if i < _seats.size() and bool(sv["occupied"]) and int(sv["stack"]) > int(_seats[i]["stack_shown"]) \
+					and int(_seats[i]["stack_shown"]) >= 0:
+				_seats[i]["stack_hold"] = true
 	_last_hand = hand_id
 	var anim: bool = animate and not first_sync
 
-	_update_seats(state)
+	# everybody was all-in and the rest of the board is still to come: keep
+	# the name plates as they were (stacks, ALL-IN) until the river lands, so
+	# nothing gives the ending away early
+	var runout: bool = anim and int(state.get("phase", 0)) == PHASE_WAITING \
+			and (state["board"] as Array).size() > _board_cards.size()
+	if runout and not _prev_state.is_empty():
+		_update_seats(_prev_state)
+	else:
+		_update_seats(state)
+	_check_all_in(state, first_sync)
 	_sync_hole_cards(state, anim)
 	_sync_board(state, anim)
 	_update_bets(state)
 	_update_button(state, anim)
 	_pot_total = int(state.get("pot", 0))
 	_update_hand_tray(state)
-	_ui.set_board(state.get("board", []))
+	if not runout:
+		_ui.set_board(state.get("board", []))
+	else:
+		var wait: float = float(_runout_done_ms - Time.get_ticks_msec()) / 1000.0
+		get_tree().create_timer(maxf(wait, 0.0)).timeout.connect(func():
+			if hand_id == _last_hand:
+				_update_seats(_state))
+	_prev_state = state
 
 	var v: Dictionary = Venues.VENUES[venue_index]
 	_ui.set_title("%s   |   %s   |   blinds %d/%d" % [
@@ -318,41 +661,193 @@ func apply_state(state: Dictionary, animate: bool = true) -> void:
 	_ui.update_actions(state)
 
 
-## Called once when a hand ends: reveal cards, send chips to the winners.
+## Called once when a hand ends. In order: cards that must be shown flip up
+## (all-in: those players stand up to watch); the board finishes running out
+## if it is still being dealt; losers sigh; the dealer pushes each pot to its
+## winner, who rakes it into their stack; then the winner celebrates. If your
+## cards are still hidden you may turn them over.
 func show_result(result: Dictionary) -> void:
 	var names := {}
 	for sv in _state.get("seats", []):
 		names[int(sv["i"])] = str(sv["name"])
+	var hand_id: int = _last_hand
+	var all_in: bool = bool(result.get("all_in", false))
 
 	var reveal: Dictionary = result.get("reveal", {})
+	var hands: Dictionary = result.get("hands", {})
+	# hand names wait for the river when the board is still being dealt
+	var running_out: bool = _runout_done_ms > Time.get_ticks_msec()
 	for key in reveal.keys():
 		var seat: int = int(key)
-		if seat != _you and _hole_cards.has(seat):
-			var pair: Array = _hole_cards[seat]
-			var vals: Array = reveal[key]
-			for k in range(2):
-				pair[k].set_value(vals[k])
-				pair[k].flip(true, true)
+		var hand_name: String = str(hands.get(key, hands.get(seat, "")))
+		_show_hole(seat, {0: reveal[key][0], 1: reveal[key][1]}, "" if running_out else hand_name)
+		if all_in and seat < _seats.size():
+			# a beat after the last shove, everyone still in rises to watch
+			var hid: int = _last_hand
+			get_tree().create_timer(1.4 + 0.18 * float(reveal.keys().find(key))).timeout.connect(func():
+				if hid == _last_hand:
+					_stand_up(seat))
 
 	var lines: Array = []
 	for p in result.get("pots", []):
 		var winners: Array = p["winners"]
-		var share: int = floori(float(p["amount"]) / float(maxi(winners.size(), 1)))
 		var who: Array = []
 		for w in winners:
-			var wi: int = int(w)
-			_winners[wi] = true
-			who.append(str(names.get(wi, "Seat %d" % wi)))
-			_fly_chips(POT_POS, _on_ellipse(wi, HOLE_R, TABLE_Y + 0.01), share)
-			Audio.sfx("win")
-		var line: String = "%s wins %d" % [" & ".join(who), int(p["amount"])]
+			who.append(str(names.get(int(w), "Seat %d" % int(w))))
+		var line: String = "%s wins %s" % [" & ".join(who), Overlay.fmt(int(p["amount"]))]
 		if str(p.get("hand", "")) != "":
 			line += " with " + str(p["hand"])
 		lines.append(line)
-	_pot_stack.set_amount(0)
 	_pot_total = 0
-	_ui.show_banner("\n".join(lines))
-	_apply_winner_plates()
+
+	# with every hand showing: who was ahead when only the river was left?
+	var equity: Dictionary = _turn_equity(reveal, _state.get("board", [])) if all_in else {}
+	if not equity.is_empty() and _runout_turn_ms > Time.get_ticks_msec():
+		var fav := -1
+		var fav_eq := 0.0
+		for k in equity.keys():
+			if float(equity[k]) > fav_eq:
+				fav_eq = float(equity[k])
+				fav = int(k)
+		if fav >= 0 and fav_eq >= 0.7 and fav < _seats.size():
+			# the favourite, standing at the table, claps as the turn lands
+			var now_ms: int = Time.get_ticks_msec()
+			var at: float = maxf(float(_runout_turn_ms - now_ms) / 1000.0 + 0.9, 4.0)
+			var river_in: float = float(_runout_done_ms - now_ms) / 1000.0 - 0.6
+			var hid2: int = _last_hand
+			var fav_seat: int = fav
+			if at < river_in - 0.3:
+				get_tree().create_timer(at).timeout.connect(func():
+					var fd: Dictionary = _seats[fav_seat]
+					if hid2 == _last_hand and bool(fd.get("standing", false)):
+						fd["avatar"].play_clip("mx_clap_standing")
+						_overlay.show_bubble(fav_seat, "Yes!", true))
+
+	# wait for an all-in board to finish landing, then pay out
+	var wait: float = maxf(0.0, float(_runout_done_ms - Time.get_ticks_msec()) / 1000.0) + 0.6
+	if all_in:
+		wait = maxf(wait, 4.8)     # time to stand up and look, even with the board already out
+	_ui.hold_bust_until_ms = Time.get_ticks_msec() + int((wait + 6.0) * 1000.0)
+	get_tree().create_timer(wait).timeout.connect(func():
+		if hand_id != _last_hand:
+			return
+		_ui.show_banner("\n".join(lines))
+		if running_out:
+			for key in reveal.keys():
+				_set_hand_label(int(key), str(hands.get(key, hands.get(int(key), ""))))
+		var sat_down := false
+		for i in range(_seats.size()):
+			if bool(_seats[i].get("standing", false)):
+				_sit_down(i)
+				sat_down = true
+		# everyone is back in their chairs before they react and the pot is raked in
+		var settle: float = (Avatar.clip_length("mx_stand_to_sit") + 0.1) if sat_down else 0.0
+		get_tree().create_timer(settle).timeout.connect(func():
+			if hand_id != _last_hand:
+				return
+			_losers_react(result, equity)
+			var k := 0
+			for p in result.get("pots", []):
+				var winners: Array = p["winners"]
+				var share: int = floori(float(p["amount"]) / float(maxi(winners.size(), 1)))
+				for w in winners:
+					_winners[int(w)] = true
+					_award(int(w), share, 0.25 * float(k), not bool(result.get("uncontested", false)))
+					k += 1
+			_pot_stack.set_amount(0)
+			_apply_winner_plates()
+			if _you >= 0 and (result.get("can_show", []) as Array).has(_you):
+				_ui.offer_show()))
+
+
+## The dealer pushes a pot across to the winner; they reach out and rake it
+## into their stack; the stack grows when it arrives.
+func _award(seat: int, amount: int, delay: float, showdown: bool) -> void:
+	if seat >= _seats.size() or amount <= 0:
+		return
+	var hand_id: int = _last_hand
+	var spot: Vector3 = _seat_spot(seat, RAKE_SPOT)
+	var home: Vector3 = _seat_spot(seat, STACK_SPOT)
+	var cs = ChipStack.new()
+	cs.show_label = false
+	_card_root.add_child(cs)
+	cs.scale = Vector3.ONE * 0.8
+	cs.position = POT_POS
+	cs.set_amount(amount)
+	var av: Node3D = _seats[seat]["avatar"]
+	var tw: Tween = cs.create_tween()
+	tw.tween_interval(delay)
+	tw.tween_callback(Audio.sfx.bind("pot", -2.0))
+	tw.tween_property(cs, "position", spot, 0.6).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	tw.tween_callback(func():
+		if is_instance_valid(av):
+			av.play_gesture("rake"))
+	tw.tween_interval(0.55)          # the arms reach round it
+	tw.tween_property(cs, "position", home, 0.8).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	tw.tween_callback(func():
+		Audio.sfx("win")
+		cs.queue_free()
+		if hand_id == _last_hand:
+			_seats[seat]["stack_hold"] = false
+			_show_stack(seat)
+		_celebrate(seat, amount, showdown))
+
+
+## Someone turned over cards they did not have to show.
+func show_cards(seat: int, cards: Dictionary) -> void:
+	if seat < 0 or seat >= _seats.size():
+		return
+	_show_hole(seat, cards, "")
+	var which: String = "both cards" if cards.size() == 2 else "a card"
+	_ui.add_chat_line(_seat_name(seat), "*shows %s*" % which, seat == _you, true)
+
+
+## Turn a player's hole cards face up (making them if they had been mucked),
+## with the hand's name above them when there is one.
+func _show_hole(seat: int, cards: Dictionary, hand_name: String) -> void:
+	if seat >= _seats.size():
+		return
+	if not _hole_cards.has(seat):
+		var pair: Array = []
+		for k in range(2):
+			var c = CardView.new()
+			_card_root.add_child(c)
+			var target: Vector3 = _hole_target(seat, k)
+			c.look_at_from_position(target, Vector3(0.0, target.y, 0.0), Vector3.UP)
+			c.visible = false
+			pair.append(c)
+		_hole_cards[seat] = pair
+	var pair: Array = _hole_cards[seat]
+	for key in cards.keys():
+		var k: int = int(key)
+		if k < 0 or k > 1:
+			continue
+		var c = pair[k]
+		c.visible = true
+		c.set_value(int(cards[key]))
+		if seat != _you or not c.face_up:
+			c.flip(true, true)
+	Audio.sfx("flip")
+	_set_hand_label(seat, hand_name)
+
+
+## The hand's name ("Two Pair") floating over a player's shown cards.
+func _set_hand_label(seat: int, hand_name: String) -> void:
+	if hand_name != "" and seat < _seats.size():
+		var d: Dictionary = _seats[seat]
+		var lbl: Label3D = d.get("hand_label", null)
+		if lbl == null or not is_instance_valid(lbl):
+			lbl = Label3D.new()
+			lbl.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+			lbl.font_size = 40
+			lbl.pixel_size = 0.0032
+			lbl.outline_size = 12
+			lbl.modulate = Color(1.0, 0.92, 0.6)
+			lbl.no_depth_test = true
+			_card_root.add_child(lbl)
+			d["hand_label"] = lbl
+		lbl.text = hand_name
+		lbl.position = _on_ellipse(seat, HOLE_R, TABLE_Y + 0.22)
 
 
 func _apply_winner_plates() -> void:
@@ -394,6 +889,10 @@ func _hand_text(hole: Array, board: Array) -> String:
 
 
 # ====================================================================== quality
+
+func get_quality() -> int:
+	return _quality
+
 
 func set_quality(level: int) -> void:
 	_quality = clampi(level, 0, 3)     # 0 Low, 1 Medium, 2 High, 3 Ultra
@@ -479,6 +978,28 @@ func _on_ellipse(seat: int, r: Vector2, y: float = 0.0) -> Vector3:
 func _tangent(seat: int, r: Vector2) -> Vector3:
 	var a: float = _angle(seat)
 	return Vector3(-r.x * sin(a), 0.0, r.y * cos(a)).normalized()
+
+
+## A spot on the felt measured from where a player sits: spot.x metres to
+## their right, spot.y metres in front of them.
+func _seat_spot(seat: int, spot: Vector2) -> Vector3:
+	var root: Node3D = _seats[seat]["root"]
+	var p: Vector3 = root.global_transform * Vector3(spot.x, 0.0, -Avatar.SIT_BACK - spot.y)
+	return Vector3(p.x, TABLE_Y + 0.008, p.z)
+
+
+## Show what a player has on the table (unless a pot is on its way to them).
+func _show_stack(i: int) -> void:
+	var d: Dictionary = _seats[i]
+	if bool(d.get("stack_hold", false)):
+		return
+	var amount := 0
+	var seats_arr: Array = _state.get("seats", [])
+	if i < seats_arr.size() and bool(seats_arr[i]["occupied"]):
+		amount = int(seats_arr[i]["stack"])
+	if amount != int(d["stack_shown"]):
+		d["stack_shown"] = amount
+		d["stack"].set_amount(amount)
 
 
 func _hole_target(seat: int, k: int) -> Vector3:
@@ -676,6 +1197,13 @@ func _build_seats() -> void:
 		bet.show_label = false
 		bet.set_amount(0)
 
+		# the chips they have on the table, in front of them
+		var stack = ChipStack.new()
+		_seat_root.add_child(stack)
+		stack.show_label = false
+		stack.scale = Vector3.ONE * STACK_SCALE
+		stack.set_amount(0)
+
 		# a hovering stop sign, shown while this player sits out
 		var stop := Sprite3D.new()
 		stop.texture = Overlay.stop_texture()
@@ -701,7 +1229,10 @@ func _build_seats() -> void:
 			"head": pos + Vector3(0.0, 2.0, 0.0),
 			"ring": ring, "ring_mat": ring_mat,
 			"bet": bet, "bet_shown": 0,
+			"stack": stack, "stack_shown": -1, "stack_hold": false,
 		})
+		stack.position = _seat_spot(i, STACK_SPOT)
+		stack.rotation.y = root.rotation.y + PI * 0.5   # columns run towards the player
 	_overlay.build(_num_seats)
 
 
@@ -742,8 +1273,10 @@ func _update_seats(state: Dictionary) -> void:
 	for sv in seats_arr:
 		var act: String = str(sv.get("last_action", ""))
 		var key: int = int(sv["i"])
-		if act != _last_actions.get(key, "") and act == "CHECK":
-			Audio.sfx("check")
+		if act != _last_actions.get(key, "") and act != "":
+			if act == "CHECK":
+				Audio.sfx("check")
+			_action_gesture(key, act)
 		_last_actions[key] = act
 	var to_act: int = int(state.get("to_act", -1))
 	var button: int = int(state.get("button", -1))
@@ -772,6 +1305,8 @@ func _update_seats(state: Dictionary) -> void:
 			d["avatar"].set_dim(1.0 if folded else 0.0)
 			_place_props(i, outfit)
 		d["props"].visible = occupied
+		d["stack"].visible = occupied
+		_show_stack(i)
 		var out: bool = occupied and bool(sv["sitting_out"])
 		d["stop"].visible = out and i != _you
 		d["sitout_deadline"] = 0
@@ -791,6 +1326,22 @@ func _update_seats(state: Dictionary) -> void:
 			"winner": _winners.has(i),
 			"timer": -1.0,
 		})
+
+
+## Players act with their hands: knock to check, slide chips in to bet,
+## flick the cards away to fold. (All-ins have their own big moment.)
+func _action_gesture(seat: int, act: String) -> void:
+	if seat >= _seats.size() or bool(_seats[seat].get("standing", false)):
+		return
+	var av: Node3D = _seats[seat]["avatar"]
+	if av.pose != "sit":
+		return
+	if act == "CHECK":
+		av.play_gesture("check")
+	elif act == "FOLD":
+		av.play_gesture("fold")
+	elif act.begins_with("CALL") or act.begins_with("BET") or act.begins_with("RAISE"):
+		av.play_gesture("bet")
 
 
 ## A stable, varied look for a player who has none (demo bots, or someone who
@@ -876,6 +1427,22 @@ func _sync_board(state: Dictionary, animate: bool) -> void:
 	while _board_cards.size() > board.size():
 		_free_node(_board_cards.pop_back())
 	var first_new: int = _board_cards.size()
+	# the hand is already over and cards are still coming: everybody was
+	# all-in. Deal what is left a street at a time, with a pause for nerves.
+	var runout: bool = animate and int(state.get("phase", 0)) == PHASE_WAITING and board.size() > first_new
+	var street_at := {0: 0.0, 1: 0.0, 2: 0.0, 3: 0.0, 4: 0.0}
+	if runout:
+		# flop cards together, then 2 s before the turn and 2 s before the river
+		var t := 1.2
+		for k in range(first_new, board.size()):
+			if k < 3:
+				street_at[k] = t + 0.18 * float(k - first_new)
+			else:
+				if k > first_new:
+					t += 2.0
+				street_at[k] = t
+		_runout_done_ms = Time.get_ticks_msec() + int((float(street_at[board.size() - 1]) + 0.6) * 1000.0)
+		_runout_turn_ms = (Time.get_ticks_msec() + int(float(street_at[3]) * 1000.0)) if first_new <= 3 and board.size() == 5 else 0
 	for k in range(first_new, board.size()):
 		var c = CardView.new()
 		_card_root.add_child(c)
@@ -885,8 +1452,11 @@ func _sync_board(state: Dictionary, animate: bool) -> void:
 		if animate:
 			c.position = DECK_POS
 			var tw: Tween = c.create_tween()
-			tw.tween_interval(float(k - first_new) * 0.18)
+			tw.tween_interval(float(street_at[k]) if runout else float(k - first_new) * 0.18)
 			tw.tween_callback(Audio.sfx.bind("deal"))
+			if runout:
+				var shown: Array = board.slice(0, k + 1)
+				tw.tween_callback(func(): _ui.set_board(shown))
 			tw.tween_property(c, "position", target, 0.35).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 			tw.tween_callback(c.flip.bind(true, true))
 		else:
@@ -906,13 +1476,21 @@ func _update_bets(state: Dictionary) -> void:
 		var d: Dictionary = _seats[i]
 		var shown: int = d["bet_shown"]
 		if b != shown:
-			if b == 0 and shown > 0 and not waiting:
+			if b == 0 and shown > 0:
 				_fly_chips(d["bet"].position, POT_POS, shown)   # street over: bets sweep into the pot
 				Audio.sfx("pot", -3.0)
+				d["bet"].set_amount(0)
 			elif b > shown:
 				var all_in: bool = bool(seats_arr[i]["all_in"])
 				Audio.sfx("allin" if all_in else "bet")
-			d["bet"].set_amount(b)
+				# the chips slide out of their stack into the bet, in time with the hand
+				var bet_node: Node3D = d["bet"]
+				_fly_chips(_seat_spot(i, STACK_SPOT), bet_node.position, b - shown, 0.18,
+						func():
+							if is_instance_valid(bet_node):
+								bet_node.set_amount(int(_seats[i]["bet_shown"])))
+			else:
+				d["bet"].set_amount(b)
 			d["bet_shown"] = b
 	if not waiting:
 		_pot_stack.set_amount(maxi(0, int(state.get("pot", 0)) - total_bets))
@@ -942,21 +1520,35 @@ func _clear_cards() -> void:
 		_free_node(c)
 	_board_cards.clear()
 	for d in _seats:
+		if d.has("hand_label") and is_instance_valid(d["hand_label"]):
+			d["hand_label"].queue_free()
+		d.erase("hand_label")
+	for d in _seats:
 		d["bet"].set_amount(0)
 		d["bet_shown"] = 0
 	if _pot_stack != null:
 		_pot_stack.set_amount(0)
 
 
-## A short-lived stack of chips that slides from one spot to another.
-func _fly_chips(start_pos: Vector3, end_pos: Vector3, amount: int) -> void:
+## A short-lived stack of chips that slides from one spot to another
+## (then `landed` runs, if given).
+func _fly_chips(start_pos: Vector3, end_pos: Vector3, amount: int, delay: float = 0.0, landed: Callable = Callable()) -> void:
 	if amount <= 0:
+		if landed.is_valid():
+			landed.call()
 		return
 	var cs = ChipStack.new()
 	cs.show_label = false
 	_card_root.add_child(cs)
 	cs.position = start_pos
+	cs.scale = Vector3.ONE * 0.8
 	cs.set_amount(amount)
+	cs.visible = delay <= 0.0
 	var tw: Tween = cs.create_tween()
-	tw.tween_property(cs, "position", end_pos, 0.5).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
+	if delay > 0.0:
+		tw.tween_interval(delay)
+		tw.tween_callback(func(): cs.visible = true)
+	tw.tween_property(cs, "position", end_pos, 0.45).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
+	if landed.is_valid():
+		tw.tween_callback(landed)
 	tw.tween_callback(cs.queue_free)

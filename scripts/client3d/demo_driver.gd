@@ -13,7 +13,8 @@ const START_WALLET := 5000
 const BUY_IN := 1000
 const TURN_SECONDS := 20
 const FIRST_HAND_MS := 1500
-const NEXT_HAND_MS := 6000
+const NEXT_HAND_MS := 6500
+const ALL_IN_NEXT_HAND_MS := 16500
 const MAX_TIMEOUTS := 2
 const BOT_POOL := ["Mia", "Jon", "Ravi", "Lena", "Omar", "Zoe", "Kai", "Nina", "Theo", "Sam", "Ines", "Leo"]
 
@@ -47,6 +48,17 @@ func _ready() -> void:
 	view.sit_in_requested.connect(_on_sit_in)
 	view.reload_requested.connect(_on_reload)
 	view.leave_requested.connect(func(): get_tree().quit())
+	# nobody else is real here: your chat and emotes just show at the table
+	view.chat_requested.connect(func(t: String): view.show_chat(YOU, "You", t))
+	view.emote_requested.connect(func(i: int): view.show_emote(YOU, i))
+	view.gesture_requested.connect(func(i: int, target: int): view.show_gesture(YOU, i, target))
+	view.show_cards_requested.connect(func(which: int):
+		var pick: Array = []
+		if which & 1: pick.append(0)
+		if which & 2: pick.append(1)
+		var res: Dictionary = table.show_cards(YOU, pick)
+		if res["ok"]:
+			view.show_cards(YOU, res["cards"]))
 	_next_hand_ms = Time.get_ticks_msec() + FIRST_HAND_MS
 	_push()
 
@@ -140,7 +152,8 @@ func _after_change() -> void:
 		_acting = -1
 		if not table.result.is_empty() and _reported_hand != table.hand_id:
 			_reported_hand = table.hand_id
-			_next_hand_ms = now + NEXT_HAND_MS     # time to read the result
+			# time to watch the pot raked in (longer when an all-in board runs out)
+			_next_hand_ms = now + (ALL_IN_NEXT_HAND_MS if bool(table.result.get("all_in", false)) else NEXT_HAND_MS)
 			_push()
 			view.show_result(table.result)
 			return

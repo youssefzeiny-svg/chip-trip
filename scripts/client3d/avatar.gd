@@ -19,6 +19,7 @@ const Wardrobe = preload("res://scripts/shared/wardrobe.gd")
 const BodyShader = preload("res://scripts/client3d/body.gdshader")
 const PoseLayer = preload("res://scripts/client3d/pose_layer.gd")
 const ANIM_FILE := "res://assets/animations/UAL1_Standard.glb"
+const MIXAMO_LIB := "res://assets/mixamo/mixamo_lib.res"
 
 ## pose name -> [animation, arm layer]. Animations loop.
 const POSES := {
@@ -26,7 +27,7 @@ const POSES := {
 	"talk": ["Idle_Talking", "none"],
 	"walk": ["Walk", "none"],
 	"walk_formal": ["Walk_Formal", "none"],
-	"sit": ["Sitting_Idle", "table"],          # at the poker table: forearms on the felt
+	"sit": ["mx_sitting_idle", "none"],        # at the poker table (motion-captured; falls back to SIT_FALLBACK)
 	"sit_relaxed": ["Sitting_Idle", "none"],
 	"sit_talk": ["Sitting_Talking", "none"],
 	"work": ["Idle", "work"],                  # dealer, bartender, cook
@@ -36,7 +37,13 @@ const POSES := {
 	"smoke": ["Idle", "smoke"],
 	"piano": ["Sitting_Idle", "piano"],
 	"dance": ["Dance", "none"],
+	"push": ["Push", "none"],                  # standing, shoving everything in (all-in)
+	"admire": ["Idle", "admire"],              # wardrobe: hand raised to show off a ring
 }
+## If the motion-captured clips are not there, sit the old way.
+const SIT_FALLBACK := ["Sitting_Idle", "table"]
+## The two sitting idles a seated player alternates between.
+const SIT_IDLES := ["mx_sitting_idle", "mx_sitting_idle_1"]
 ## Walk animations cover about this many metres per second at normal speed.
 const WALK_SPEED := 1.05
 ## When sitting, the hips are this far behind the character's origin, and the
@@ -83,6 +90,8 @@ var _hand_anchor: Node3D        # child of the right ring finger's first segment
 var _hair: Node3D
 var _beard: Node3D
 var _extras: Array = []         # hat / glasses / ring nodes
+var _neck_anchor: Node3D        # follows the neck / upper chest (made when first needed)
+var _chest_anchor: Node3D
 var _eye := Vector3(0.0, 1.70, 0.07)   # between the eyes, rest pose
 var _dim := 0.0
 
@@ -101,6 +110,11 @@ static func _animations() -> AnimationLibrary:
 			var a: Animation = _anim_lib.get_animation(n)
 			a.loop_mode = Animation.LOOP_LINEAR
 		src.free()
+		# the motion-captured clips (tools/convert_mixamo.gd), already on this skeleton
+		if ResourceLoader.exists(MIXAMO_LIB):
+			var mx: AnimationLibrary = load(MIXAMO_LIB)
+			for n in mx.get_animation_list():
+				_anim_lib.add_animation(n, mx.get_animation(n))
 	return _anim_lib
 
 
@@ -129,6 +143,7 @@ func set_look(look: Dictionary, equipped: Dictionary) -> void:
 	_apply_hair(body, int(clean["hair"]), int(clean["beard"]) == 1, equipped.has("hat"),
 			Wardrobe.HAIR_COLORS[int(clean["hair_color"])])
 	_apply_clothes(Wardrobe.clean_equipped(equipped))
+	_apply_story_extras(look, Wardrobe.clean_equipped(equipped))
 	set_pose(pose)
 
 
@@ -150,6 +165,9 @@ func _build_body(body: String) -> void:
 	_extras.clear()
 	_hair = null
 	_beard = null
+	_neck_anchor = null
+	_chest_anchor = null
+	_probes.clear()
 	_body = body
 	var scene: PackedScene = _scene(BASE + str(BODY_FILE[body]))
 	if scene == null:
@@ -197,7 +215,7 @@ func _build_body(body: String) -> void:
 	if not _head_rest.has(body):
 		_head_rest[body] = _skel.get_bone_global_rest(head)
 	_head_anchor = _bone_anchor("Head")
-	_hand_anchor = _bone_anchor("ring_02_r")   # ring_01 is the bone inside the palm
+	_hand_anchor = _bone_anchor("ring_01_r")   # ring_01 starts at the knuckle: the finger's first segment
 
 
 ## A node that follows a bone but whose children are placed in the model's
@@ -376,6 +394,8 @@ func _apply_clothes(equipped: Dictionary) -> void:
 		_add_hat(Wardrobe.item(equipped["hat"]["id"]), equipped["hat"])
 	if equipped.has("ring"):
 		_add_ring(Wardrobe.item(equipped["ring"]["id"]))
+	if equipped.has("neck") and _skin_mat != null:
+		_add_chain()
 
 
 func _item_color(it: Dictionary, worn: Dictionary) -> Color:
@@ -592,25 +612,49 @@ func _add_ring(it: Dictionary) -> void:
 	_hand_anchor.add_child(root)
 	_extras.append(root)
 	# on the ring finger, between the knuckle and the first joint (the arm points along -X at rest)
-	var knuckle: Vector3 = _rest("ring_02_r")
-	var joint: Vector3 = _rest("ring_03_r")
-	root.position = knuckle.lerp(joint, 0.45)
+	# the band goes round the finger bone, wherever the finger points at rest
+	var knuckle: Vector3 = _rest("ring_01_r")
+	var joint: Vector3 = _rest("ring_02_r")
+	var along: Vector3 = (joint - knuckle).normalized()
+	root.position = knuckle.lerp(joint, 0.5)
+	var side: Vector3 = along.cross(Vector3.UP)
+	if side.length() < 0.1:
+		side = along.cross(Vector3.FORWARD)
+	side = side.normalized()
+	# the torus's own Y axis becomes the finger's direction
+	root.basis = Basis(side, along, side.cross(along).normalized())
 	var color: Color = it.get("metal_color", Color(1.0, 0.8, 0.3))
 	var band := TorusMesh.new()
-	band.inner_radius = 0.0095
-	band.outer_radius = 0.0145
-	band.rings = 16
-	band.ring_segments = 8
-	_shape(root, band, _mat(color, 0.3, 0.45), Vector3.ZERO, Vector3(0, 0, 90))
+	# measured from the meshes: this finger segment is about 14-16 mm round
+	# from the bone on the guy, 12-15 mm on the girl
+	var size: float = 1.0 if _body == "m" else 0.9
+	band.inner_radius = 0.0152 * size
+	band.outer_radius = 0.0198 * size
+	band.rings = 20
+	band.ring_segments = 10
+	var mi := MeshInstance3D.new()
+	mi.mesh = band
+	mi.material_override = _mat(color, 0.22, 0.6)
+	root.add_child(mi)
 	if bool(it.get("gem", false)):
 		var gem := SphereMesh.new()
-		gem.radius = 0.008
-		gem.height = 0.016
+		gem.radius = 0.0062
+		gem.height = 0.011
+		gem.radial_segments = 8          # a few facets catch the light
+		gem.rings = 4
 		var gm: StandardMaterial3D = _mat(Color(0.8, 0.95, 1.0), 0.05, 0.3)
 		gm.emission_enabled = true
 		gm.emission = Color(0.6, 0.85, 1.0)
-		gm.emission_energy_multiplier = 0.8
-		_shape(root, gem, gm, Vector3(0.0, 0.016, 0.0))
+		gm.emission_energy_multiplier = 0.35
+		var g := MeshInstance3D.new()
+		g.mesh = gem
+		g.material_override = gm
+		# on the back of the finger (away from the palm)
+		# on the back of the finger: straight up in the rest pose (palms down).
+		# root's basis turns local -> rest space, so undo it for a local offset
+		var up_rest: Vector3 = (Vector3.UP - along * along.dot(Vector3.UP)).normalized()
+		g.position = root.basis.inverse() * up_rest * 0.0205 * size
+		root.add_child(g)
 
 
 # ====================================================================== poses
@@ -621,18 +665,86 @@ func _add_ring(it: Dictionary) -> void:
 ## "sit_relaxed", "sit_talk", "work", "reach", "tray", "tray_walk", "smoke",
 ## "piano", "dance". `speed` scales the animation (walkers match their pace).
 ## Calling it again with the same pose does nothing, so it is cheap.
-func set_pose(p: String, speed: float = 1.0) -> void:
+func set_pose(p: String, speed: float = 1.0, blend: float = 0.35) -> void:
+	if Time.get_ticks_msec() < _clip_until_ms and p == pose:
+		return          # a clip is playing over this pose: let it finish
 	pose = p
 	if _player == null:
 		return
 	var entry: Array = POSES.get(p, POSES["stand"])
+	if p == "sit":
+		if not _player.has_animation(str(entry[0])):
+			entry = SIT_FALLBACK
+		else:
+			entry = [SIT_IDLES[_sit_variant], "none"]
 	_layer.mode = entry[1]
 	_player.speed_scale = speed
 	if _playing != entry[0] and is_inside_tree():
 		_playing = entry[0]
-		_player.play(entry[0], 0.35)
+		_player.play(entry[0], blend)
 		# start at a random point so a room full of people is not in step
 		_player.seek(randf() * _player.current_animation_length, false)
+
+
+var _sit_variant := randi() % 2
+var _clip_until_ms := 0
+
+## Seconds a motion-captured clip lasts (0 if it is not in the library).
+static func clip_length(clip: String) -> float:
+	var lib: AnimationLibrary = _animations()
+	if lib == null or not lib.has_animation(clip):
+		return 0.0
+	return lib.get_animation(clip).length
+
+
+## Play one clip once (see assets/mixamo), then go back to the current pose.
+## Returns how long it lasts; 0 means the clip is missing and nothing happened.
+func play_clip(clip: String, blend: float = 0.3, then_blend: float = 0.35) -> float:
+	var len: float = clip_length(clip)
+	if _player == null or len <= 0.0 or not is_inside_tree():
+		return 0.0
+	_layer.mode = "none"
+	_player.speed_scale = 1.0
+	_playing = clip
+	_player.play(clip, blend)
+	_clip_until_ms = Time.get_ticks_msec() + int(len * 1000.0)
+	var mine: int = _clip_until_ms
+	get_tree().create_timer(len).timeout.connect(func():
+		if is_instance_valid(self) and _clip_until_ms == mine and _playing == clip:
+			_clip_until_ms = 0
+			var p: String = pose
+			_playing = ""
+			set_pose(p, 1.0, then_blend))
+	return len
+
+
+## Play a short emote or reaction (see pose_layer.gd GESTURES) over the
+## current pose. yaw: for "staredown", degrees to turn towards (0 = ahead).
+func play_gesture(name: String, yaw: float = 0.0) -> void:
+	if _layer != null:
+		_layer.play_gesture(name, yaw, not pose.begins_with("sit"))
+
+
+## Seconds a gesture takes (0 if unknown).
+static func gesture_length(name: String) -> float:
+	return PoseLayer.gesture_length(name)
+
+
+var _probes: Dictionary = {}
+
+## Where a bone really is right now, after the hand-made poses are applied
+## (bone_world_position() sees only the animation underneath).
+func bone_probe_position(bone: String) -> Vector3:
+	if _skel == null:
+		return global_position
+	if not _probes.has(bone) or not is_instance_valid(_probes[bone]):
+		if _skel.find_bone(bone) < 0:
+			return global_position
+		var att := BoneAttachment3D.new()
+		att.bone_name = bone
+		_skel.add_child(att)
+		_probes[bone] = att
+	return (_probes[bone] as Node3D).global_position
 
 
 ## Kept for older callers: real animations keep the feet on the floor.
@@ -661,3 +773,120 @@ func ring_finger_position() -> Vector3:
 ## is at `seat_y`. Place it SIT_BACK metres in front of the seat's centre.
 func seated_offset(seat_y: float) -> float:
 	return seat_y - SIT_SEAT
+
+
+# ====================================================================== story characters
+
+## Extras only the story-mode opponents have (the server strips them from
+## players' looks, and the shop does not sell them):
+##   look.tone      [r, g, b]  multiplied into bare skin
+##   look.tattoo    true       ink sleeves on both arms
+##   look.hood      true       a hoodie's hood lying on the shoulders, with drawstrings
+##   look.earphones true       white earbuds
+##   look.chain     true       a heavy gold chain
+##   look.tie       [r, g, b]  a necktie
+func _apply_story_extras(look: Dictionary, equipped: Dictionary) -> void:
+	if _skin_mat == null:
+		return
+	var tone: Variant = look.get("tone", null)
+	_skin_mat.set_shader_parameter("skin_tone",
+			Color(float(tone[0]), float(tone[1]), float(tone[2])) if tone is Array and tone.size() == 3 else Color(1, 1, 1))
+	_skin_mat.set_shader_parameter("tattoo", 1.0 if bool(look.get("tattoo", false)) else 0.0)
+	var neck: Vector3 = _rest("neck_01")
+	var chest: Vector3 = _rest("spine_03")
+	var front: float = chest.z + 0.105        # the front of the chest, rest pose
+	if bool(look.get("hood", false)):
+		var cloth: Color = Color(0.4, 0.4, 0.42)
+		if equipped.has("top"):
+			cloth = _item_color(Wardrobe.item(equipped["top"]["id"]), equipped["top"])
+		var m: StandardMaterial3D = _mat(cloth.darkened(0.08), 0.95)
+		# the hood, down: a soft roll of fabric lying across the upper back
+		var hood := CapsuleMesh.new()
+		hood.radius = 0.055
+		hood.height = 0.30
+		var mi: MeshInstance3D = _shape(_chest_root(), hood, m, Vector3(0.0, neck.y - 0.045, neck.z - 0.085), Vector3(0.0, 0.0, 90.0))
+		mi.scale = Vector3(1.0, 1.0, 0.75)
+		var back := SphereMesh.new()
+		back.radius = 0.09
+		back.height = 0.12
+		var bi: MeshInstance3D = _shape(_chest_root(), back, m, Vector3(0.0, neck.y - 0.1, neck.z - 0.1))
+		bi.scale = Vector3(1.3, 1.0, 0.45)
+		var cord_m: StandardMaterial3D = _mat(Color(0.92, 0.92, 0.9), 0.7)
+		for sx in [-1.0, 1.0]:
+			var cord := CylinderMesh.new()
+			cord.top_radius = 0.004
+			cord.bottom_radius = 0.004
+			cord.height = 0.15
+			_shape(_chest_root(), cord, cord_m, Vector3(float(sx) * 0.035, neck.y - 0.13, front + 0.004), Vector3(-8.0, 0.0, 0.0))
+	if bool(look.get("earphones", false)):
+		var root := Node3D.new()
+		_head_anchor.add_child(root)
+		_extras.append(root)
+		var white: StandardMaterial3D = _mat(Color(0.97, 0.97, 0.97), 0.25)
+		for sx in [-1.0, 1.0]:
+			var bud := SphereMesh.new()
+			bud.radius = 0.011
+			bud.height = 0.022
+			var pos := Vector3(float(sx) * 0.074, _eye.y - 0.03, _eye.z - 0.075)
+			_shape(root, bud, white, pos)
+			var stem := CylinderMesh.new()
+			stem.top_radius = 0.004
+			stem.bottom_radius = 0.004
+			stem.height = 0.032
+			_shape(root, stem, white, pos + Vector3(float(sx) * 0.002, -0.018, 0.004))
+	if bool(look.get("chain", false)) and not equipped.has("neck"):
+		_add_chain()
+	var tie: Variant = look.get("tie", null)
+	if tie is Array and tie.size() == 3:
+		var tm: StandardMaterial3D = _mat(Color(float(tie[0]), float(tie[1]), float(tie[2])), 0.55)
+		var knot := BoxMesh.new()
+		knot.size = Vector3(0.03, 0.025, 0.02)
+		_shape(_chest_root(), knot, tm, Vector3(0.0, neck.y - 0.045, front - 0.005))
+		var blade := PrismMesh.new()
+		blade.size = Vector3(0.055, 0.24, 0.008)
+		_shape(_chest_root(), blade, tm, Vector3(0.0, neck.y - 0.18, front + 0.006), Vector3(0.0, 0.0, 180.0))
+
+
+## Big Dre's gold chain: links hanging in a U from the sides of the neck down
+## over the chest, with a round pendant. Worn by Dre, and by anyone who beats him.
+func _add_chain() -> void:
+	var neck: Vector3 = _rest("neck_01")
+	var chest: Vector3 = _rest("spine_03")
+	var front: float = chest.z + 0.105
+	var gold: StandardMaterial3D = _mat(Color(1.0, 0.78, 0.30), 0.3, 0.55)
+	var link := SphereMesh.new()
+	link.radius = 0.0075
+	link.height = 0.015
+	link.radial_segments = 8
+	link.rings = 4
+	var root := _chest_root()
+	var low_y: float = neck.y - 0.19
+	for k in range(31):
+		var t: float = -1.0 + 2.0 * float(k) / 30.0
+		var drop: float = 1.0 - t * t
+		var p := Vector3(0.085 * t, neck.y - 0.025 - (neck.y - 0.025 - low_y) * drop,
+				lerpf(chest.z + 0.085, front + 0.022, sqrt(drop)))
+		_shape(root, link, gold, p)
+	var pendant := CylinderMesh.new()
+	pendant.top_radius = 0.022
+	pendant.bottom_radius = 0.022
+	pendant.height = 0.008
+	_shape(root, pendant, gold, Vector3(0.0, low_y - 0.028, front + 0.024), Vector3(80.0, 0.0, 0.0))
+
+
+func _neck_root() -> Node3D:
+	if _neck_anchor == null:
+		_neck_anchor = _bone_anchor("neck_01")
+	var n := Node3D.new()
+	_neck_anchor.add_child(n)
+	_extras.append(n)
+	return n
+
+
+func _chest_root() -> Node3D:
+	if _chest_anchor == null:
+		_chest_anchor = _bone_anchor("spine_03")
+	var n := Node3D.new()
+	_chest_anchor.add_child(n)
+	_extras.append(n)
+	return n

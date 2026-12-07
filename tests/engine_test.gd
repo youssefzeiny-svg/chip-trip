@@ -33,6 +33,7 @@ func _init() -> void:
 	test_heads_up()
 	test_side_pots()
 	test_incomplete_raise()
+	test_showing_cards()
 	test_fuzz()
 	if failures == 0:
 		print("ALL TESTS PASSED")
@@ -128,6 +129,47 @@ func test_incomplete_raise() -> void:
 	var res: Dictionary = t.act(btn, "raise", 200)
 	check(not res["ok"], "cannot re-raise after an incomplete all-in raise")
 	check(t.act(btn, "call")["ok"] and t.phase == PokerTable.FLOP, "calling closes the round")
+
+
+func test_showing_cards() -> void:
+	# a checked-down showdown: the winner shows, the loser mucks
+	var t = PokerTable.new(2, 5, 10, 1, 100000, 7)
+	t.sit(0, 0, "a", 1000)
+	t.sit(1, 1, "b", 1000)
+	t.start_hand()
+	var guard := 0
+	while t.phase != PokerTable.WAITING and guard < 20:
+		t.act(t.to_act, "call" if t.current_bet > t.seats[t.to_act].bet else "check")
+		guard += 1
+	var res: Dictionary = t.result
+	var winners: Array = res["pots"][0]["winners"]
+	check(not res["all_in"], "a normal showdown is not an all-in showdown")
+	if winners.size() == 1:
+		var loser: int = 1 - int(winners[0])
+		check(res["reveal"].has(winners[0]) and not res["reveal"].has(loser), "the winner shows, the loser mucks")
+		check(not res["hands"].has(loser) and t.last_hands.has(loser), "a mucked hand's name stays private")
+		check((res["can_show"] as Array).has(loser), "the loser may still show")
+		check(not t.show_cards(winners[0], [0])["ok"], "cards already face up cannot be 'shown' again")
+		var one: Dictionary = t.show_cards(loser, [1])
+		check(one["ok"] and one["cards"].size() == 1 and int(one["cards"][1]) == t.seats[loser].hole[1], "show one card")
+		var both: Dictionary = t.show_cards(loser, [0])
+		check(both["ok"] and both["cards"].size() == 2, "then the other: both are face up")
+	# everyone folds to a raise: the winner may show the bluff, the folder too
+	t.start_hand()
+	var raiser: int = t.to_act
+	t.act(raiser, "raise", 40)
+	var folder: int = t.to_act
+	t.act(folder, "fold")
+	check(t.result["reveal"].is_empty() and (t.result["can_show"] as Array).has(raiser)
+			and (t.result["can_show"] as Array).has(folder), "after a fold both players may show")
+	check(not t.show_cards(folder, [])["ok"], "showing nothing is refused")
+	t.start_hand()
+	check(not t.show_cards(folder, [0])["ok"], "a new hand ends the chance to show")
+	# all-in and called: every hand is turned up
+	while t.phase != PokerTable.WAITING:
+		t.act(t.to_act, "allin" if t.current_bet <= t.seats[t.to_act].bet or true else "call")
+	check(t.result["all_in"] and t.result["reveal"].size() == 2 and (t.result["can_show"] as Array).is_empty(),
+			"all-in showdown: both hands face up")
 
 
 func test_fuzz() -> void:

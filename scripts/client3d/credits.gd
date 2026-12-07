@@ -72,6 +72,9 @@ const SECTIONS := [
 	["Characters and animations", "CC0  (quaternius.com)", [
 		["Universal Base Characters, Universal Animation Library", "Quaternius"],
 	]],
+	["Motion-captured animations", "Mixamo  (mixamo.com), free for use in games", [
+		["Sitting, standing and celebration animations", "Adobe Mixamo"],
+	]],
 	["Engine", "MIT License  (godotengine.org/license)", [
 		["Godot Engine", "Juan Linietsky, Ariel Manzur and contributors"],
 	]],

@@ -13,6 +13,7 @@ const Card2D = preload("res://scripts/client3d/card_2d.gd")
 const Overlay = preload("res://scripts/client3d/overlay.gd")
 const Audio = preload("res://scripts/client3d/audio.gd")
 const SoundSettings = preload("res://scripts/client3d/sound_settings.gd")
+const EmoteWheel = preload("res://scripts/client3d/emote_wheel.gd")
 const GameOptions = preload("res://scripts/shared/game_options.gd")
 
 signal action_pressed(action: String, amount: int)
@@ -25,7 +26,9 @@ signal sit_in_pressed
 signal sit_out_pressed
 signal chat_sent(text: String)
 signal emote_sent(index: int)
+signal gesture_sent(index: int, target: int)
 signal reload_pressed
+signal show_cards_pressed(which: int)   # after a hand: 1 = first card, 2 = second, 3 = both
 
 const GOLD := Color(1.0, 0.84, 0.35)
 const C_BUTTON := Color(0.17, 0.19, 0.25, 0.95)   # ordinary buttons
@@ -38,6 +41,10 @@ const CARD_W := 60.0
 const ALLIN_CONFIRM_MS := 2200
 
 var allow_reload := false          # demo only: lets you refill an empty wallet
+const HUD_CFG := "user://hud.cfg"
+var _clean_hud := false
+var _wheel: Control
+var _story_match := false          # a story-mode match: no sitting out, no wallet
 var menu_enabled := true           # false while the lobby screens are in front
 
 var _menu_panel: Control
@@ -53,12 +60,19 @@ var _chat_root: Control
 var _chat_log: VBoxContainer
 var _chat_input: LineEdit
 var _emote_grid: Control
+var _stare_box: VBoxContainer    # "stare down who?" list, filled when opened
+var _others: Array = []          # [[seat, name], ...] everyone else at the table
+var _say_section: Array = []     # the "Say" label + grid, hidden while picking a staredown target
 var _invite_panel: Control
 var _invite_label: Label
 var _invite_copy: Button
 var _invite_code := ""
 var _sitout_label: Label
 var _sitout_deadline_ms := 0     # 0 = no removal timer running
+## table_view sets this while a hand's result plays out, so the bust prompt
+## does not give the ending away before the river and payout land.
+var hold_bust_until_ms := 0
+var _pending_bust: Array = []
 
 var _title: Label
 var _banner: Label
@@ -91,6 +105,9 @@ var _raise_is_allin := false
 var _can_preact := false
 var _slider: HSlider
 var _pre_check: Button
+var _show_row: Control          # "show your cards?" after a hand you did not have to show
+var _show_btns: Array = []      # [first, second, both]
+var _shown_mask := 0
 
 var _center_panel: Control
 var _center_title: Label
@@ -436,6 +453,25 @@ func _build_actions(root: Control) -> void:
 	_paint(_pre_check, C_BUTTON, Color(1, 1, 1), 22, GOLD)
 	col.add_child(_pre_check)
 
+	# After a hand: your cards are face down (you folded, or lost and mucked).
+	# Turn one or both over for the table, or do nothing.
+	var show := HBoxContainer.new()
+	show.add_theme_constant_override("separation", 8)
+	show.alignment = BoxContainer.ALIGNMENT_END
+	var show_l := _label(16, Color(1, 1, 1, 0.85))
+	show_l.text = "Show your cards?"
+	show.add_child(show_l)
+	for spec in [["Left", 1], ["Right", 2], ["Both", 3]]:
+		var b := _button(str(spec[0]), 84, 42)
+		_paint(b, C_BUTTON, Color(1, 1, 1), 12)
+		var which: int = spec[1]
+		b.pressed.connect(func(): _on_show(which))
+		show.add_child(b)
+		_show_btns.append(b)
+	show.visible = false
+	col.add_child(show)
+	_show_row = show
+
 
 ## A round, solid handle for the raise meter.
 func _knob(px: int, color: Color) -> ImageTexture:
@@ -522,6 +558,24 @@ func _build_menu(root: Control) -> void:
 	var settings_btn := _button("Settings", 200, 46)
 	settings_btn.pressed.connect(func(): _show_settings(true))
 	col.add_child(settings_btn)
+	# clean HUD: hide the key hints and the venue / blinds line (kept on this computer)
+	var clean_btn := _button("", 200, 44)
+	var apply_clean := func():
+		clean_btn.text = "Clean HUD: On" if _clean_hud else "Clean HUD: Off"
+		_help.visible = not _clean_hud
+		_title.visible = not _clean_hud
+	clean_btn.pressed.connect(func():
+		_clean_hud = not _clean_hud
+		var cf := ConfigFile.new()
+		cf.load(HUD_CFG)
+		cf.set_value("hud", "clean", _clean_hud)
+		cf.save(HUD_CFG)
+		apply_clean.call())
+	col.add_child(clean_btn)
+	var cf0 := ConfigFile.new()
+	if cf0.load(HUD_CFG) == OK:
+		_clean_hud = bool(cf0.get_value("hud", "clean", false))
+	apply_clean.call.call_deferred()
 	if not OS.has_feature("web"):   # a browser tab cannot be "quit"
 		var quit := _button("Quit game", 200, 40)
 		quit.pressed.connect(func(): get_tree().quit())
@@ -563,7 +617,7 @@ func close_menu() -> void:
 
 func _refresh_menu() -> void:
 	# The offline demo has no lobby to go back to and nobody to sit out from.
-	_menu_sit.visible = not allow_reload and _seated
+	_menu_sit.visible = not allow_reload and _seated and not _story_match
 	_menu_leave.visible = not allow_reload
 	_menu_sit.text = "Sit back in" if _sitting_out else "Sit out next hand"
 
@@ -649,6 +703,7 @@ func set_board(board: Array) -> void:
 
 
 func update_actions(state: Dictionary) -> void:
+	_story_match = bool(state.get("no_rebuy", false))
 	_legal = state.get("legal", {})
 	var was_my_turn: bool = _my_turn
 	_my_turn = not _legal.is_empty()
@@ -694,7 +749,9 @@ func update_actions(state: Dictionary) -> void:
 	# wallet panel: chips on the table vs chips you own away from it
 	_wallet_name.text = my_name
 	_wallet_stack.text = "Stack %s" % Overlay.fmt(my_stack)
-	_wallet_bank.text = "Wallet %s" % Overlay.fmt(int(state.get("bankroll", 0)))
+	# story matches are played with match chips only: no wallet, no rebuys
+	var story: bool = _story_match
+	_wallet_bank.text = "Story match" if story else "Wallet %s" % Overlay.fmt(int(state.get("bankroll", 0)))
 
 	if _my_turn:
 		if _legal["check"]:
@@ -714,6 +771,8 @@ func update_actions(state: Dictionary) -> void:
 		_allin_armed_until = 0
 	if _waiting:
 		_pre_check.button_pressed = false
+	else:
+		_show_row.visible = false        # a new hand has started
 	_refresh_buttons()
 	_refresh_raise_text()
 
@@ -734,14 +793,23 @@ func update_actions(state: Dictionary) -> void:
 
 	# busted (no chips): the rebuy prompt in the middle; sitting out: a
 	# small bar at the top so the table stays in view
-	var busted: bool = seated and my_stack == 0 and not in_hand
-	if busted:
+	var busted: bool = seated and my_stack == 0 and not in_hand and not story
+	_pending_bust = []
+	if busted and Time.get_ticks_msec() < hold_bust_until_ms:
+		_pending_bust = [int(state.get("min_buy_in", 0)), int(state.get("max_buy_in", 0)), int(state.get("bankroll", 0))]
+		if _center_mode != "rebuy":
+			_center_panel.visible = false
+	elif busted:
 		_show_rebuy(int(state.get("min_buy_in", 0)), int(state.get("max_buy_in", 0)), int(state.get("bankroll", 0)))
 	else:
 		_center_panel.visible = false
 		_center_mode = ""
 	_sitout_bar.visible = seated and sitting_out and not busted and not allow_reload
-	_chat_root.visible = not allow_reload       # nobody to chat with in the offline demo
+	_chat_root.visible = true
+	_others.clear()
+	for sv in seats:
+		if bool(sv.get("occupied", false)) and int(sv["i"]) != you:
+			_others.append([int(sv["i"]), str(sv["name"])])
 	set_invite_code(str(state.get("code", "")))
 	_refresh_sitout_bar()
 
@@ -816,15 +884,34 @@ func _build_chat(root: Control) -> void:
 	row.add_child(chat_btn)
 	var emote_btn := _button("Emotes", 84, 32)
 	_paint(emote_btn, C_BUTTON, Color(1, 1, 1), 16)
-	emote_btn.pressed.connect(func(): _emote_grid.visible = not _emote_grid.visible)
+	emote_btn.pressed.connect(func():
+		_close_stare_picker()
+		_emote_grid.visible = false
+		_wheel.open())
 	row.add_child(emote_btn)
+	# the wheel of body emotes; its middle opens the quick lines
+	_wheel = EmoteWheel.new()
+	root.add_child(_wheel)
+	_wheel.picked.connect(func(idx: int): gesture_sent.emit(idx, -1))
+	_wheel.say_requested.connect(func(): _emote_grid.visible = true)
+	# the emote panel: "Moves" your character does, "Say" quick lines
+	var panel := VBoxContainer.new()
+	panel.add_theme_constant_override("separation", 4)
+	panel.visible = false
+	col.add_child(panel)
+	_emote_grid = panel
+	_stare_box = VBoxContainer.new()
+	_stare_box.add_theme_constant_override("separation", 4)
+	_stare_box.visible = false
+	panel.add_child(_stare_box)
+	var say_label := _section_label("SAY")
+	panel.add_child(say_label)
 	var grid := GridContainer.new()
+	_say_section = [say_label, grid]
 	grid.columns = 4
 	grid.add_theme_constant_override("h_separation", 6)
 	grid.add_theme_constant_override("v_separation", 6)
-	grid.visible = false
-	col.add_child(grid)
-	_emote_grid = grid
+	panel.add_child(grid)
 	for i in range(GameOptions.EMOTES.size()):
 		var idx: int = i
 		var b := _button(str(GameOptions.EMOTES[i]), 70, 30)
@@ -834,6 +921,56 @@ func _build_chat(root: Control) -> void:
 			emote_sent.emit(idx)
 			_emote_grid.visible = false)
 		grid.add_child(b)
+
+
+func _section_label(text: String) -> Label:
+	var l := Label.new()
+	l.text = text
+	l.add_theme_font_size_override("font_size", 11)
+	l.add_theme_color_override("font_color", Color(1, 1, 1, 0.6))
+	l.add_theme_color_override("font_outline_color", Color(0, 0, 0))
+	l.add_theme_constant_override("outline_size", 4)
+	return l
+
+
+## Staredown needs someone to stare at: list everyone else at the table.
+func _open_stare_picker(idx: int) -> void:
+	for c in _stare_box.get_children():
+		c.queue_free()
+	if _others.is_empty():
+		var none := _section_label("Nobody else at the table to stare down")
+		_stare_box.add_child(none)
+	else:
+		_stare_box.add_child(_section_label("STARE DOWN WHO?"))
+		var row := HFlowContainer.new()
+		row.add_theme_constant_override("h_separation", 6)
+		row.add_theme_constant_override("v_separation", 6)
+		row.custom_minimum_size = Vector2(300, 0)
+		_stare_box.add_child(row)
+		for o in _others:
+			var seat: int = int(o[0])
+			var b := _button(str(o[1]), 0, 30)
+			b.add_theme_font_size_override("font_size", 13)
+			_paint(b, Color(0.55, 0.12, 0.12, 0.95), Color(1, 1, 1), 13)
+			b.pressed.connect(func():
+				gesture_sent.emit(idx, seat)
+				_close_stare_picker()
+				_emote_grid.visible = false)
+			row.add_child(b)
+	var cancel := _button("Cancel", 70, 26)
+	cancel.add_theme_font_size_override("font_size", 12)
+	_paint(cancel, Color(0.20, 0.22, 0.30, 0.95), Color(1, 1, 1), 12)
+	cancel.pressed.connect(_close_stare_picker)
+	_stare_box.add_child(cancel)
+	_stare_box.visible = true
+	for c in _say_section:
+		c.visible = false
+
+
+func _close_stare_picker() -> void:
+	_stare_box.visible = false
+	for c in _say_section:
+		c.visible = true
 
 
 func _open_chat() -> void:
@@ -960,6 +1097,29 @@ func _refresh_raise_text() -> void:
 			_paint(_raise, C_RAISE, INK, 16)
 
 
+## The hand is over and your cards are still hidden: offer to show them.
+func offer_show() -> void:
+	_shown_mask = 0
+	for b in _show_btns:
+		b.disabled = false
+	_show_row.visible = true
+
+
+func hide_show_offer() -> void:
+	_show_row.visible = false
+
+
+func _on_show(which: int) -> void:
+	_shown_mask |= which
+	show_cards_pressed.emit(which)
+	_show_btns[0].disabled = (_shown_mask & 1) != 0
+	_show_btns[1].disabled = (_shown_mask & 2) != 0
+	_show_btns[2].disabled = _shown_mask == 3
+	if _shown_mask == 3:
+		_show_row.visible = false
+	Audio.sfx("hover")
+
+
 func _refresh_buttons() -> void:
 	var can_raise: bool = _my_turn and bool(_legal.get("can_raise", false))
 	_turn_row.visible = _my_turn
@@ -1007,6 +1167,9 @@ func _process(_delta: float) -> void:
 		else:
 			(l as Control).modulate.a = clampf((15.0 - age) / 3.0, 0.0, 1.0)
 	_refresh_sitout_bar()
+	if not _pending_bust.is_empty() and Time.get_ticks_msec() >= hold_bust_until_ms:
+		_show_rebuy(_pending_bust[0], _pending_bust[1], _pending_bust[2])
+		_pending_bust = []
 	if _center_mode == "rebuy" and _sitout_deadline_ms > 0:
 		var left: int = maxi(0, int(ceil(float(_sitout_deadline_ms - Time.get_ticks_msec()) / 1000.0)))
 		_center_title.text = "You're out of chips  ·  %d:%02d" % [left / 60, left % 60]

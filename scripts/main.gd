@@ -9,6 +9,8 @@ extends Node
 ##               (In a web browser there are no flags either: it starts online
 ##               and finds the server from the page address, see transport.gd.)
 ##   --demo      3D table OFFLINE against bots: no server. Keys 1-4 switch venues.
+##   --story=N   a story-mode match OFFLINE against opponent N (1-4), for testing.
+##               In the real game story mode is in the lobby menu.
 ##   --server    dedicated server (use with --headless)      --port=7777
 ##               --data=user://accounts.json   where player accounts are saved
 ##   --online    3D client for the real server: login screen, then the table.
@@ -30,6 +32,7 @@ const GameServerScript = preload("res://scripts/server/game_server.gd")
 const DebugClientScript = preload("res://scripts/client/debug_client.gd")
 const TableViewScript = preload("res://scripts/client3d/table_view.gd")
 const DemoDriverScript = preload("res://scripts/client3d/demo_driver.gd")
+const StoryDriverScript = preload("res://scripts/client3d/story_driver.gd")
 const OnlineDriverScript = preload("res://scripts/client3d/online_driver.gd")
 const AudioScript = preload("res://scripts/client3d/audio.gd")
 const IntroScript = preload("res://scripts/client3d/intro.gd")
@@ -62,6 +65,26 @@ func _ready() -> void:
 		ui.player_name = player_name
 		ui.password = str(args.get("password", ""))
 		add_child(ui)
+	elif args.has("story"):
+		_setup_window()
+		add_child(AudioScript.new())
+		var view = TableViewScript.new()
+		view.name = "TableView"
+		add_child(view)
+		var story = StoryDriverScript.new()
+		story.name = "StoryDriver"
+		story.view = view
+		story.level = clampi(int(args["story"]) - 1, 0, 3)
+		view.action_requested.connect(story.on_action)
+		view.leave_requested.connect(story.on_leave)
+		view.chat_requested.connect(story.on_chat)
+		view.emote_requested.connect(story.on_emote)
+		view.gesture_requested.connect(story.on_gesture)
+		story.finished.connect(func(won: bool):
+			print("Story match over: ", "you won" if won else "you lost")
+			get_tree().quit())
+		add_child(story)
+		view.set_ingame(true)
 	elif not args.has("demo"):
 		_setup_window()
 		add_child(AudioScript.new())
@@ -203,7 +226,7 @@ func _start_server(net, port: int, data_path: String) -> void:
 # "Customize Run Instances" launch arguments.
 func _parse_args() -> Dictionary:
 	var known := ["server", "text", "online", "demo", "port", "name", "address", "table", "seat", "buyin",
-			"password", "profile", "data", "auto", "sitout", "nointro"]
+			"password", "profile", "data", "auto", "sitout", "nointro", "story"]
 	var out := {}
 	var all_args: Array = []
 	all_args.append_array(OS.get_cmdline_args())

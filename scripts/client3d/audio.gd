@@ -13,6 +13,9 @@ extends Node
 ##   Audio.sfx("deal")          Audio.set_venue(2)          Audio.set_menu(true)
 ## Files live in res://assets/audio/ (see assets/LICENSES.txt for sources).
 
+## A volume or mute change (the online game saves these with the account).
+signal settings_changed
+
 const DIR := "res://assets/audio/"
 const SETTINGS := "user://settings.cfg"
 const CROSSFADE := 3.0
@@ -163,6 +166,7 @@ func set_volumes(music: float, ambience: float, effects: float) -> void:
 	cfg.set_value("audio", "ambience", ambience_volume)
 	cfg.set_value("audio", "effects", sfx_volume)
 	cfg.save(SETTINGS)
+	settings_changed.emit()
 
 
 func set_muted(on: bool) -> void:
@@ -172,6 +176,7 @@ func set_muted(on: bool) -> void:
 	cfg.load(SETTINGS)
 	cfg.set_value("audio", "muted", muted)
 	cfg.save(SETTINGS)
+	settings_changed.emit()
 
 
 func _load_settings() -> void:

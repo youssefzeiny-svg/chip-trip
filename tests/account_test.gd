@@ -30,6 +30,7 @@ func _init() -> void:
 	test_xp()
 	test_wardrobe()
 	test_stats()
+	test_story_and_settings()
 	_cleanup()
 	if failures == 0:
 		print("ALL TESTS PASSED")
@@ -193,3 +194,56 @@ func test_stats() -> void:
 	var s2 = AccountStore.new(PATH)
 	s2.load_file()
 	check(s2.stats("gus")["best_hand"] == "Two Pair" and s2.stats("gus")["history"].size() == 20, "stats survive a reload")
+
+
+func test_story_and_settings() -> void:
+	var now := 1_700_000_000
+	var s = AccountStore.new(PATH)
+	s.register("Storyteller", "secret1", now)
+	var k := "storyteller"
+	var p: Dictionary = s.profile(k, now)
+	check(int(p["story"]["beaten"]) == 0, "new account starts story mode at level 1")
+	check(not s.story_result(k, 2, true, now)["ok"], "a locked opponent cannot be beaten")
+	check(not s.story_result(k, 9, true, now)["ok"], "an opponent that does not exist is refused")
+	var start_chips: int = s.chips(k)
+	s.story_start(k, 0, now)
+	s.story_result(k, 0, false, now + 60)
+	check(s.chips(k) == start_chips, "losing pays nothing")
+	check(not s.story_result(k, 0, true, now + 120)["ok"], "a first win with no start is refused")
+	s.story_start(k, 0, now + 200)
+	check(not s.story_result(k, 0, true, now + 203)["ok"], "a first win a few seconds after the start is refused")
+	check(int(s.profile(k, now)["story"]["beaten"]) == 0, "a refused win does not count")
+	s.story_start(k, 0, now + 300)
+	var res: Dictionary = s.story_result(k, 0, true, now + 400)
+	check(res["ok"] and int(res["reward"]["chips"]) == 500 and s.chips(k) == start_chips + 500, "the first win pays its reward")
+	s.story_start(k, 1, now + 500)
+	s.story_result(k, 1, true, now + 900)
+	check(s.chips(k) == start_chips + 1500 and s.profile(k, now)["unlocked"].has("dre_chain"), "beating Big Dre pays chips and his chain")
+	check(s.equip(k, "neck", "dre_chain", -1)["ok"], "the chain can be worn")
+	s.story_start(k, 1, now + 1000)
+	var again_res: Dictionary = s.story_result(k, 1, true, now + 1400)
+	check(again_res["ok"] and again_res["reward"].is_empty() and s.chips(k) == start_chips + 1500, "beating someone again pays nothing")
+	check(not s.buy_item(k, "boss_keys")["ok"], "exclusive items cannot be bought")
+	s.story_start(k, 2, now + 2000)
+	s.story_result(k, 2, true, now + 2600)
+	s.story_start(k, 3, now + 3000)
+	s.story_result(k, 3, true, now + 3900)
+	var un: Array = s.profile(k, now)["unlocked"]
+	check(s.chips(k) == start_chips + 8500 and un.has("boss_keys") and un.has("boss_vodka"), "beating the boss pays 5,000 chips, his keys and his vodka")
+	check(s.equip(k, "table", "boss_keys", -1)["ok"] and s.equip(k, "drink", "boss_vodka", -1)["ok"], "the keys and vodka go on the table")
+	var chips_before: int = s.chips(k)
+	s.save_settings(k, {"music": 0.3, "effects": 2.0, "muted": true, "quality": 7, "hack": "x"})
+	s.save_file()
+	var again = AccountStore.new(PATH)
+	again.load_file()
+	var st: Dictionary = again.profile(k, now)["story"]
+	check(int(st["beaten"]) == 4 and int(st["wins"][0]) == 1 and int(st["losses"][0]) == 1 and int(st["wins"][1]) == 2,
+			"story progress survives a reload")
+	check(again.chips(k) == chips_before, "rewards survive a reload")
+	var set: Dictionary = again.profile(k, now)["settings"]
+	check(is_equal_approx(float(set["music"]), 0.3) and float(set["effects"]) == 1.0 and bool(set["muted"])
+			and int(set["quality"]) == 3 and not set.has("hack"), "settings are saved, kept in range, unknown keys dropped")
+	# an account saved before story mode existed still loads
+	var old := {"name": "Oldtimer", "salt": "", "hash": "", "chips": 500}
+	var norm: Dictionary = again._normalize(old)
+	check(int(norm["story"]["beaten"]) == 0 and norm["settings"].is_empty(), "old accounts get empty story progress and settings")

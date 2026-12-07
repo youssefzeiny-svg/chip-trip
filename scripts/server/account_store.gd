@@ -14,6 +14,7 @@ extends RefCounted
 const Progression = preload("res://scripts/shared/progression.gd")
 const Wardrobe = preload("res://scripts/shared/wardrobe.gd")
 const HandEvaluator = preload("res://scripts/engine/hand_evaluator.gd")
+const Story = preload("res://scripts/shared/story.gd")
 const HISTORY_SIZE := 20         # recent hands kept per player
 
 const VERSION := 1
@@ -139,6 +140,8 @@ func _normalize(raw: Dictionary) -> Dictionary:
 		"last_login": int(raw.get("last_login", 0)),
 		"last_daily_day": int(raw.get("last_daily_day", -1)),
 		"streak": int(raw.get("streak", 0)),
+		"story": clean_story(raw.get("story", {})),
+		"settings": clean_settings(raw.get("settings", {})),
 		"tokens": tokens,
 	}
 
@@ -236,6 +239,8 @@ func register(p_name: String, password: String, now: int) -> Dictionary:
 		"last_login": now,
 		"last_daily_day": -1,
 		"streak": 0,
+		"story": clean_story({}),
+		"settings": {},
 		"tokens": [],
 	}
 	dirty = true
@@ -503,6 +508,8 @@ func buy_item(key: String, id: String) -> Dictionary:
 	var rec: Dictionary = accounts[key]
 	if rec["unlocked"].has(id):
 		return {"ok": false, "error": "You already own that"}
+	if it.has("exclusive"):
+		return {"ok": false, "error": "%s can't be bought. %s." % [it["name"], it["exclusive"]]}
 	if Progression.level_for_xp(int(rec["xp"])) < int(it["level"]):
 		return {"ok": false, "error": "%s unlocks at level %d" % [it["name"], int(it["level"])]}
 	if int(rec["chips"]) < int(it["price"]):
@@ -560,4 +567,98 @@ func profile(key: String, now: int) -> Dictionary:
 		"daily_available": daily_available(key, now),
 		"daily_amount": next_daily_amount(key, now),
 		"streak": int(rec["streak"]),
+		"story": rec["story"].duplicate(true),
+		"settings": rec["settings"].duplicate(),
 	}
+
+
+# ------------------------------------------------------------------ story mode and settings
+
+## Story progress: how many opponents beaten (they unlock in order), and
+## wins / losses against each. Story matches use match chips only, so this
+## never touches the account's real chips.
+static func clean_story(raw: Variant) -> Dictionary:
+	var n: int = Story.LEVELS.size()
+	var out := {"beaten": 0, "wins": [], "losses": []}
+	for i in range(n):
+		out["wins"].append(0)
+		out["losses"].append(0)
+	if typeof(raw) != TYPE_DICTIONARY:
+		return out
+	out["beaten"] = clampi(int(raw.get("beaten", 0)), 0, n)
+	var started: Variant = raw.get("started", null)
+	if typeof(started) == TYPE_ARRAY and started.size() == 2:
+		out["started"] = [clampi(int(started[0]), 0, n - 1), int(started[1])]
+	for k in ["wins", "losses"]:
+		var arr: Variant = raw.get(k, [])
+		if typeof(arr) == TYPE_ARRAY:
+			for i in range(mini(n, arr.size())):
+				out[k][i] = maxi(0, int(arr[i]))
+	return out
+
+
+## The player sat down against this opponent (now = unix seconds). Kept
+## with the account so a win can be checked against it, even across a
+## reconnect or a server restart.
+func story_start(key: String, level: int, now: int) -> void:
+	var st: Dictionary = accounts[key]["story"]
+	if level < 0 or level >= Story.LEVELS.size() or level > int(st["beaten"]):
+		return
+	st["started"] = [level, now]
+	mark_dirty()
+
+
+## A finished story match. Only an unlocked opponent can be played, so
+## progress can only ever go up one level at a time. The first win against
+## each opponent pays its reward (Story.LEVELS[level]["reward"]), but only if
+## the match was started at least Story.MIN_MATCH_SECONDS earlier.
+## {"ok": true, "reward": {"chips": int, "items": [ids]} (empty if none)}
+func story_result(key: String, level: int, won: bool, now: int) -> Dictionary:
+	var rec: Dictionary = accounts[key]
+	var st: Dictionary = rec["story"]
+	if level < 0 or level >= Story.LEVELS.size():
+		return {"ok": false, "error": "No such opponent"}
+	if level > int(st["beaten"]):
+		return {"ok": false, "error": "That opponent is still locked"}
+	var started: Array = st.get("started", [])
+	st.erase("started")             # one start, one result
+	var reward := {}
+	if won:
+		if level == int(st["beaten"]):
+			if started.size() != 2 or int(started[0]) != level or now - int(started[1]) < Story.MIN_MATCH_SECONDS:
+				mark_dirty()
+				return {"ok": false, "error": "That win could not be checked. Play the match again."}
+			var r: Dictionary = Story.LEVELS[level]["reward"]
+			rec["chips"] = int(rec["chips"]) + int(r["chips"])
+			for id in r["items"]:
+				if not rec["unlocked"].has(id):
+					rec["unlocked"].append(id)
+			reward = {"chips": int(r["chips"]), "items": (r["items"] as Array).duplicate()}
+		st["wins"][level] = int(st["wins"][level]) + 1
+		st["beaten"] = maxi(int(st["beaten"]), level + 1)
+	else:
+		st["losses"][level] = int(st["losses"][level]) + 1
+	mark_dirty()
+	return {"ok": true, "reward": reward}
+
+
+## Settings that follow the player to any computer. Only known keys, in range.
+static func clean_settings(raw: Variant) -> Dictionary:
+	var out := {}
+	if typeof(raw) != TYPE_DICTIONARY:
+		return out
+	for k in ["music", "ambience", "effects"]:
+		if raw.has(k):
+			out[k] = clampf(float(raw[k]), 0.0, 1.0)
+	if raw.has("muted"):
+		out["muted"] = bool(raw["muted"])
+	if raw.has("quality"):
+		out["quality"] = clampi(int(raw["quality"]), 0, 3)
+	return out
+
+
+func save_settings(key: String, raw: Variant) -> void:
+	var clean: Dictionary = clean_settings(raw)
+	if clean != accounts[key]["settings"]:
+		accounts[key]["settings"] = clean
+		mark_dirty()

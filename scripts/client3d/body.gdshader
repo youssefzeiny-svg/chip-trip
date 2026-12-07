@@ -15,6 +15,10 @@ uniform sampler2D rough_tex : hint_default_white, filter_linear_mipmap;
 uniform bool has_normal = false;
 uniform bool has_rough = false;
 uniform vec4 skin_tint : source_color = vec4(1.0);
+// Story-mode characters only (players cannot pick these): a skin tone
+// multiplied into bare skin, and ink sleeve tattoos on the arms.
+uniform vec4 skin_tone : source_color = vec4(1.0);
+uniform float tattoo = 0.0;
 
 uniform vec4 top_color : source_color = vec4(0.0);
 uniform vec4 bottom_color : source_color = vec4(0.0);
@@ -56,6 +60,28 @@ float hash(vec2 p) {
 	return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
 }
 
+// Sleeve tattoos: flowing bands and swirls wrapped round the arms, worked out
+// from the rest pose so they move with the skin. 1 = ink.
+float ink(vec3 p) {
+	float ax = abs(p.x);
+	if (ax < shoulder_x + 0.02) {
+		return 0.0;
+	}
+	float along = ax - shoulder_x;           // 0 at the shoulder, ~0.5 at the wrist
+	if (along > 0.46) {
+		return 0.0;                          // not on the hands
+	}
+	// a point on the arm's surface: distance along it, and angle around it
+	float around = atan(p.z, p.y - (neck_y - 0.22));
+	// tribal linework: flowing curves, with some shapes filled in solid
+	float f = sin(along * 48.0 + 2.6 * sin(around * 2.0 + along * 14.0)) * cos(around * 3.0 - along * 9.0);
+	float lines = 1.0 - smoothstep(0.06, 0.13, abs(f));
+	float fill = smoothstep(0.72, 0.8, f);
+	// clean edges where the sleeve tattoo starts and stops
+	float sleeve = smoothstep(0.0, 0.02, along) * (1.0 - smoothstep(0.43, 0.46, along));
+	return clamp(max(lines, fill), 0.0, 1.0) * sleeve;
+}
+
 void vertex() {
 	rest = CUSTOM0.xyz;
 }
@@ -66,6 +92,14 @@ void fragment() {
 	float g = garment(rest);
 	vec3 col = skin;
 	float normal_depth = 1.0;
+	if (g < 0.5) {
+		col *= skin_tone.rgb;
+		if (tattoo > 0.5) {
+			float k = ink(rest);
+			col = mix(col, col * vec3(0.12, 0.13, 0.17), k * 0.9);
+			rough = mix(rough, 0.75, k);
+		}
+	}
 	if (g > 0.5) {
 		float ax = abs(rest.x);
 		float edge = 1.0;

@@ -40,9 +40,9 @@ const HAIR_COLORS := [
 ]
 const HAIR_COLOR_NAMES := ["Black", "Dark brown", "Brown", "Blonde", "Red", "Grey", "White", "Pink", "Blue"]
 
-const SLOTS := ["top", "bottom", "shoes", "glasses", "hat", "ring", "drink", "table"]
+const SLOTS := ["top", "bottom", "shoes", "glasses", "hat", "neck", "ring", "drink", "table"]
 const SLOT_NAMES := {"top": "Tops", "bottom": "Bottoms", "shoes": "Shoes", "glasses": "Glasses", "hat": "Hats",
-	"ring": "Rings", "drink": "Drinks", "table": "Table"}
+	"neck": "Chains", "ring": "Rings", "drink": "Drinks", "table": "Table"}
 ## Slots that are not worn: they sit on the table in front of the player
 ## (drawn by table_props.gd, not avatar.gd).
 const TABLE_SLOTS := ["drink", "table"]
@@ -64,6 +64,8 @@ const PALETTE_NAMES := ["White", "Black", "Grey", "Red", "Orange", "Yellow", "Gr
 ## The shop. price in chips, level = lowest level that may buy it,
 ## rarity 0..3, colors = true if the buyer picks a colour (else "color" is fixed).
 ## The remaining keys tell avatar.gd how to draw it.
+## "exclusive" items cannot be bought: they are Story mode rewards (story.gd),
+## and the text says how to earn one.
 const ITEMS := [
 	# --- tops
 	{"id": "tee", "name": "Plain Tee", "slot": "top", "price": 300, "level": 1, "rarity": 0, "colors": true, "color": 0, "sleeve": "short"},
@@ -94,6 +96,9 @@ const ITEMS := [
 	{"id": "tophat", "name": "Top Hat", "slot": "hat", "price": 4000, "level": 6, "rarity": 2, "colors": false, "color": 1, "shape": "tophat"},
 	{"id": "white_cowboy", "name": "White Stetson", "slot": "hat", "price": 6000, "level": 8, "rarity": 2, "colors": false, "color": 0, "shape": "cowboy"},
 	{"id": "crown", "name": "Gold Crown", "slot": "hat", "price": 30000, "level": 12, "rarity": 3, "colors": false, "color": 5, "shape": "crown"},
+	# --- chains
+	{"id": "dre_chain", "name": "Big Dre's Chain", "slot": "neck", "price": 0, "level": 1, "rarity": 3, "colors": false,
+		"exclusive": "Beat Big Dre in Story mode"},
 	# --- rings
 	{"id": "silver_ring", "name": "Silver Ring", "slot": "ring", "price": 1000, "level": 2, "rarity": 1, "colors": false, "metal_color": Color(0.82, 0.84, 0.88)},
 	{"id": "gold_ring", "name": "Gold Ring", "slot": "ring", "price": 5000, "level": 5, "rarity": 2, "colors": false, "metal_color": Color(1.0, 0.78, 0.25)},
@@ -104,6 +109,8 @@ const ITEMS := [
 	{"id": "whiskey", "name": "Whiskey on the Rocks", "slot": "drink", "price": 900, "level": 2, "rarity": 1, "colors": false, "prop": "whiskey"},
 	{"id": "martini", "name": "Martini", "slot": "drink", "price": 1500, "level": 3, "rarity": 1, "colors": false, "prop": "martini"},
 	{"id": "champagne", "name": "Champagne", "slot": "drink", "price": 4000, "level": 5, "rarity": 2, "colors": false, "prop": "champagne"},
+	{"id": "boss_vodka", "name": "Viktor's Vodka", "slot": "drink", "price": 0, "level": 1, "rarity": 3, "colors": false, "prop": "vodka",
+		"exclusive": "Beat Viktor Morozov in Story mode"},
 	# --- table items
 	{"id": "dice", "name": "Lucky Dice", "slot": "table", "price": 600, "level": 1, "rarity": 0, "colors": false, "prop": "dice"},
 	{"id": "cigar", "name": "Cigar & Ashtray", "slot": "table", "price": 1200, "level": 2, "rarity": 1, "colors": false, "prop": "cigar"},
@@ -111,6 +118,8 @@ const ITEMS := [
 	{"id": "revolver", "name": "Revolver", "slot": "table", "price": 5000, "level": 6, "rarity": 2, "colors": false, "prop": "revolver"},
 	{"id": "cash", "name": "Stack of Cash", "slot": "table", "price": 8000, "level": 7, "rarity": 2, "colors": false, "prop": "cash"},
 	{"id": "gold_bar", "name": "Gold Bar", "slot": "table", "price": 25000, "level": 10, "rarity": 3, "colors": false, "prop": "gold_bar"},
+	{"id": "boss_keys", "name": "The Boss's Car Keys", "slot": "table", "price": 0, "level": 1, "rarity": 3, "colors": false, "prop": "car_keys",
+		"exclusive": "Beat Viktor Morozov in Story mode"},
 ]
 
 
