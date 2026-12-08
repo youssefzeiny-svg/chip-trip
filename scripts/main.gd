@@ -141,13 +141,27 @@ func _ensure_local_server(port: int) -> void:
 ## profile, so two windows on one computer are two different players with
 ## their own "remember me" login. A window keeps its slot by touching a lock
 ## file every few seconds; a lock nobody touched for 10 s is free again.
+##
+## In a browser, refreshing the page must not look like "a second player": the
+## old page cannot tidy up its lock, which still looks fresh for 10 s. A tab
+## remembers its own slot in sessionStorage (it survives a refresh, but a new
+## tab starts empty and so still becomes a second player).
 func _claim_profile() -> String:
+	if OS.has_feature("web"):
+		var saved: String = str(JavaScriptBridge.eval("window.sessionStorage.getItem('chiptrip_slot') || ''"))
+		if saved.begins_with("player") and saved.substr(6).is_valid_int():
+			var n: int = saved.substr(6).to_int()
+			if n >= 1 and n <= 8:
+				_keep_lock("user://instance_%d.lock" % n)
+				return saved
 	var now: int = int(Time.get_unix_time_from_system())
 	for i in range(1, 9):
 		var lock: String = "user://instance_%d.lock" % i
 		if FileAccess.file_exists(lock) and now - int(FileAccess.get_modified_time(lock)) < 10:
 			continue
 		_keep_lock(lock)
+		if OS.has_feature("web"):
+			JavaScriptBridge.eval("window.sessionStorage.setItem('chiptrip_slot', 'player%d')" % i)
 		return "player%d" % i
 	return "player1"
 
